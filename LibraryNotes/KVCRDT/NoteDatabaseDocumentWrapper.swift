@@ -6,10 +6,30 @@ import LibraryNotesCore
 import os
 import UIKit
 
+public struct NoteDatabaseDocumentSaveError: Error, LocalizedError {
+  public let url: URL
+
+  public var errorDescription: String? {
+    "The library could not be saved to \(url.lastPathComponent)."
+  }
+}
+
+@MainActor
+struct NoteDatabaseDocumentSaver {
+  let saveOperation: (URL, UIDocument.SaveOperation) async -> Bool
+
+  func save(to url: URL, for operation: UIDocument.SaveOperation) async throws {
+    guard await saveOperation(url, operation) else {
+      throw NoteDatabaseDocumentSaveError(url: url)
+    }
+  }
+}
+
 /// UIKit document wrapper for a Library Notes database.
 @MainActor
 public final class NoteDatabaseDocumentWrapper {
   public init(fileURL: URL, authorDescription: String) async throws {
+    _ = try NoteDatabaseSnapshotValidator.validate(url: fileURL)
     let keyValueDocument = try UIKeyValueDocument(
       fileURL: fileURL,
       authorDescription: authorDescription,
@@ -18,7 +38,11 @@ public final class NoteDatabaseDocumentWrapper {
     guard await keyValueDocument.open(), let keyValueCRDT = keyValueDocument.keyValueCRDT else {
       throw NoteDatabaseError.databaseIsNotOpen
     }
+    let documentSaver = NoteDatabaseDocumentSaver { url, operation in
+      await keyValueDocument.save(to: url, for: operation)
+    }
     self.keyValueDocument = keyValueDocument
+    self.documentSaver = documentSaver
     self.database = NoteDatabase(
       keyValueCRDT: keyValueCRDT,
       fileURL: fileURL,
@@ -27,7 +51,7 @@ public final class NoteDatabaseDocumentWrapper {
           try FileManager.default.startDownloadingUbiquitousItem(at: fileURL)
         },
         flush: {
-          _ = await keyValueDocument.save(to: fileURL, for: .forOverwriting)
+          try await documentSaver.save(to: fileURL, for: .forOverwriting)
         }
       )
     )
@@ -35,6 +59,7 @@ public final class NoteDatabaseDocumentWrapper {
   }
 
   private let keyValueDocument: UIKeyValueDocument
+  private let documentSaver: NoteDatabaseDocumentSaver
 
   public let database: NoteDatabase
 
@@ -48,8 +73,8 @@ public final class NoteDatabaseDocumentWrapper {
     await keyValueDocument.close()
   }
 
-  public func save(to url: URL, for saveOperation: UIDocument.SaveOperation) async -> Bool {
-    await keyValueDocument.save(to: url, for: saveOperation)
+  public func save(to url: URL, for saveOperation: UIDocument.SaveOperation) async throws {
+    try await documentSaver.save(to: url, for: saveOperation)
   }
 
   public func refresh() throws {
@@ -57,7 +82,7 @@ public final class NoteDatabaseDocumentWrapper {
   }
 
   public func flush() async throws {
-    _ = await keyValueDocument.save(to: fileURL, for: .forOverwriting)
+    try await documentSaver.save(to: fileURL, for: .forOverwriting)
   }
 
   public func merge(other: NoteDatabaseDocumentWrapper) throws {

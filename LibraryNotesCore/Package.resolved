@@ -1,5 +1,5 @@
 {
-  "originHash" : "391d6547fe3a7b90cb22e93aa479c0aa5c140d41cd66d2944a0873b60caeef35",
+  "originHash" : "76c4f73fdece30f11baba96b65bbec07fb698325436ee2fe1c08c4307fa7ca9c",
   "pins" : [
     {
       "identity" : "bookkit",
@@ -33,8 +33,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/bdewey/KeyValueCRDT",
       "state" : {
-        "revision" : "1813a268daaac8f9a972633b52c70b0f09b8a1ee",
-        "version" : "1.4.0"
+        "revision" : "31765c7c35b13955d1f8cd6b196f8947777f351a",
+        "version" : "1.4.2"
       }
     },
     {

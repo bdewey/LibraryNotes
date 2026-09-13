@@ -63,7 +63,8 @@ final class SavingTextEditViewController: UIViewController, TextEditViewControll
     coverImageCache: CoverImageCache,
     containsOnlyDefaultContent: Bool,
     initialSelectedRange: NSRange? = nil,
-    autoFirstResponder: Bool = false
+    autoFirstResponder: Bool = false,
+    saveNoteOperation: ((Note) throws -> Void)? = nil
   ) {
     self.noteIdentifier = noteIdentifier
     self.note = note
@@ -72,6 +73,14 @@ final class SavingTextEditViewController: UIViewController, TextEditViewControll
     self.initialSelectedRange = initialSelectedRange
     self.autoFirstResponder = autoFirstResponder
     self.imageStorage = NoteScopedImageStorage(identifier: noteIdentifier, database: database)
+    self.saveNoteOperation = saveNoteOperation ?? { note in
+      try database.updateNote(noteIdentifier: noteIdentifier, updateBlock: { oldNote in
+        var mergedNote = note
+        mergedNote.copyContentKeysForMatchingContent(from: oldNote)
+        mergedNote.metadata.folder = note.metadata.folder
+        return mergedNote
+      })
+    }
     self.restorationState = RestorationState(noteIdentifier: noteIdentifier, containsOnlyDefaultContent: containsOnlyDefaultContent)
     self.textEditViewController = Self.makeTextEditViewController(imageStorage: imageStorage, note: note, initialSelectedRange: initialSelectedRange, autoFirstResponder: autoFirstResponder)
     super.init(nibName: nil, bundle: nil)
@@ -105,6 +114,7 @@ final class SavingTextEditViewController: UIViewController, TextEditViewControll
 
   private var note: Note
   private let noteStorage: NoteDatabase
+  private let saveNoteOperation: (Note) throws -> Void
   private let coverImageCache: CoverImageCache
   private let imageStorage: NoteScopedImageStorage
 
@@ -152,10 +162,15 @@ final class SavingTextEditViewController: UIViewController, TextEditViewControll
   }
 
   private var hasUnsavedChanges = false
+  var hasPendingEdits: Bool { hasUnsavedChanges }
   private var autosaveTimer: Timer?
 
   private var noteTextVersionCancellable: AnyCancellable?
   private func updateVersionIfNeeded(_ versions: [NoteDatabaseKey: [Version]]) {
+    guard !hasUnsavedChanges else {
+      Logger.textSaving.info("Preserving pending edits while a database update is available")
+      return
+    }
     guard
       let versionArray = versions[.noteText],
       let winningVersion = versionArray.max(by: { $0.timestamp < $1.timestamp }),
@@ -347,16 +362,8 @@ final class SavingTextEditViewController: UIViewController, TextEditViewControll
   /// Writes a note to storage.
   @MainActor
   private func saveNote() throws {
-    // TODO: This is awkward. Get rid of self.note here and get everything from oldNote.
-    // I think this may depend on refactoring updateNote so I can know if oldNote was really an old note,
-    // or if it was a blank note instead.
     Logger.textSaving.debug("SavingTextEditViewController: Updating note \(self.noteIdentifier)")
-    try noteStorage.updateNote(noteIdentifier: noteIdentifier, updateBlock: { oldNote in
-      var mergedNote = note
-      mergedNote.copyContentKeysForMatchingContent(from: oldNote)
-      mergedNote.metadata.folder = note.metadata.folder
-      return mergedNote
-    })
+    try saveNoteOperation(note)
   }
 
   @MainActor
@@ -374,14 +381,27 @@ final class SavingTextEditViewController: UIViewController, TextEditViewControll
   /// If there is updated markdown, creates a new Note in the background then saves it to storage.
   /// - parameter completion: A block to call after processing changes.
   @MainActor
-  private func saveIfNeeded() {
+  func commitPendingEdits() throws {
     assert(Thread.isMainThread)
     guard hasUnsavedChanges else {
       return
     }
     note.updateMarkdown(textEditViewController.parsedAttributedString.rawString)
-    tryUpdateNote()
+    try saveNote()
     hasUnsavedChanges = false
+  }
+
+  @MainActor
+  private func saveIfNeeded() {
+    do {
+      try commitPendingEdits()
+    } catch {
+      Logger.textSaving.error("SavingTextEditViewController: Unexpected error saving page: \(error)")
+      guard presentedViewController == nil else { return }
+      let alert = UIAlertController(title: "Oops", message: "There was an error saving this note: \(error)", preferredStyle: .alert)
+      alert.addAction(UIAlertAction(title: "OK", style: .default, handler: nil))
+      present(alert, animated: true, completion: nil)
+    }
   }
 
   /// Saves the current contents to the database, whether or not hasUnsavedChanges is true.
@@ -409,6 +429,10 @@ final class SavingTextEditViewController: UIViewController, TextEditViewControll
   }
 
   func textEditViewControllerDidChangeContents(_ viewController: TextEditViewController) {
+    markPendingEdits()
+  }
+
+  func markPendingEdits() {
     hasUnsavedChanges = true
     restorationState.containsOnlyDefaultContent = false
   }
