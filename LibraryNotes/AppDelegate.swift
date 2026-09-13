@@ -19,6 +19,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
   var window: UIWindow?
   let useCloud = true
+  lazy var libraryController = LibraryController(authorDescription: UIDevice.current.name)
 
   public static let appName = "Dogeared"
 

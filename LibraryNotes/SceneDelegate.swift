@@ -168,6 +168,7 @@ extension NSUserActivity {
 @objc final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   var window: UIWindow?
   var studyWindow: UIWindow?
+  private(set) var libraryController: LibraryController?
 
   /// The currently open database
   var database: NoteDatabase?
@@ -187,6 +188,7 @@ extension NSUserActivity {
   ) {
     Logger.sceneDelegate.info("\(#function) Connecting a new scene to a scene session (self = \(String(describing: self))")
     guard let windowScene = scene as? UIWindowScene else { return }
+    libraryController = (UIApplication.shared.delegate as? AppDelegate)?.libraryController
     let window = UIWindow(windowScene: windowScene)
     var isConfigured = false
 

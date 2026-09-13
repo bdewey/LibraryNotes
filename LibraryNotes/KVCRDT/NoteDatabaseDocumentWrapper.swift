@@ -27,7 +27,7 @@ struct NoteDatabaseDocumentSaver {
 
 /// UIKit document wrapper for a Library Notes database.
 @MainActor
-public final class NoteDatabaseDocumentWrapper {
+public final class NoteDatabaseDocumentWrapper: Sendable {
   public init(fileURL: URL, authorDescription: String) async throws {
     _ = try NoteDatabaseSnapshotValidator.validate(url: fileURL)
     let keyValueDocument = try UIKeyValueDocument(
