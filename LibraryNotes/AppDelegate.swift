@@ -130,6 +130,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
       identifier: .init("org.brians-brain.LibraryNotes.Export"),
       options: [],
       children: [
+        UICommand(title: "Export Library...", image: UIImage(systemName: "books.vertical"), action: #selector(DocumentListViewController.exportLibrary)),
         UICommand(title: "Export to CSV...", action: #selector(DocumentListViewController.exportToCSV)),
         UICommand(title: "Export to Zip...", image: UIImage(systemName: "zipper.page"), action: #selector(DocumentListViewController.exportToZip)),
       ]

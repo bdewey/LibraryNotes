@@ -36,6 +36,12 @@ final class DocumentListViewController: UIViewController {
 
   public let database: NoteDatabase
   private let coverImageCache: CoverImageCache
+  private lazy var nativeLibraryCoordinator = NativeLibraryTransferCoordinator(
+    database: database,
+    commitPendingEdits: { [database] in
+      try UIApplication.shared.commitPendingLibraryEdits(for: database)
+    }
+  )
 
   public var focusedStructure: NotebookStructureViewController.StructureIdentifier = .read {
     didSet {
@@ -405,6 +411,19 @@ final class DocumentListViewController: UIViewController {
     }
   }
 
+  @objc func exportLibrary() {
+    Task {
+      do {
+        let url = try await nativeLibraryCoordinator.exportLibrary()
+        let exportPicker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+        present(exportPicker, animated: true)
+      } catch {
+        Logger.shared.error("Error exporting native library: \(error)")
+        showAlert(title: "Export Failed", message: error.localizedDescription)
+      }
+    }
+  }
+
   private func shareExportedZip() {
     Task {
       do {
@@ -545,7 +564,10 @@ extension DocumentListViewController {
 
   @objc func importBooks() {
     Logger.shared.info("Importing from LibraryThing")
-    let bookImporterViewController = BookImporterViewController(database: database)
+    let bookImporterViewController = BookImporterViewController(
+      database: database,
+      nativeLibraryCoordinator: nativeLibraryCoordinator
+    )
     bookImporterViewController.delegate = self
     present(bookImporterViewController, animated: true)
   }
@@ -612,13 +634,16 @@ extension DocumentListViewController {
   }
 
   private var exportMenu: UIMenu {
+    let libraryAction = UIAction(title: "Library…", image: UIImage(systemName: "books.vertical")) { [weak self] _ in
+      self?.exportLibrary()
+    }
     let zipAction = UIAction(title: "Zip") { [weak self] _ in
       self?.shareExportedZip()
     }
     let csvAction = UIAction(title: "CSV") { [weak self] _ in
       self?.exportAndShare()
     }
-    return UIMenu(title: "Export", image: UIImage(systemName: "arrow.up.forward.app"), children: [csvAction, zipAction])
+    return UIMenu(title: "Export", image: UIImage(systemName: "arrow.up.forward.app"), children: [libraryAction, csvAction, zipAction])
   }
 
   private var sendFeedbackAction: UIAction? {

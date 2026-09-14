@@ -114,6 +114,7 @@ final class SavingTextEditViewController: UIViewController, TextEditViewControll
 
   private var note: Note
   private let noteStorage: NoteDatabase
+  var pendingEditDatabase: NoteDatabase { noteStorage }
   private let saveNoteOperation: (Note) throws -> Void
   private let coverImageCache: CoverImageCache
   private let imageStorage: NoteScopedImageStorage
