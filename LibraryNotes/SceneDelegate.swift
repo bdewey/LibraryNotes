@@ -180,6 +180,9 @@ extension NSUserActivity {
   #endif
 
   static var isUITesting: Bool = ProcessInfo.processInfo.arguments.contains("--uitesting")
+  static var isUnitTesting: Bool {
+    ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+  }
 
   func scene(
     _ scene: UIScene,
@@ -188,8 +191,16 @@ extension NSUserActivity {
   ) {
     Logger.sceneDelegate.info("\(#function) Connecting a new scene to a scene session (self = \(String(describing: self))")
     guard let windowScene = scene as? UIWindowScene else { return }
-    libraryController = (UIApplication.shared.delegate as? AppDelegate)?.libraryController
     let window = UIWindow(windowScene: windowScene)
+    if Self.isUnitTesting {
+      let viewController = UIViewController()
+      viewController.view.backgroundColor = .grailBackground
+      window.rootViewController = viewController
+      window.makeKeyAndVisible()
+      self.window = window
+      return
+    }
+    libraryController = (UIApplication.shared.delegate as? AppDelegate)?.libraryController
     var isConfigured = false
 
     for userActivity in connectionOptions.userActivities {

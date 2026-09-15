@@ -8,6 +8,27 @@ import XCTest
 
 @MainActor
 final class NativeLibraryTransferCoordinatorTests: XCTestCase {
+  func testPendingSetupFromOlderBuildDecodesWithoutIdentityToken() throws {
+    let operation = LibrarySetupOperation(
+      id: UUID(),
+      location: .local,
+      destinationURL: URL(fileURLWithPath: "/local/dogeared.libnotes"),
+      stagingDirectoryURL: URL(fileURLWithPath: "/recovery/setup"),
+      stagedSourceURL: URL(fileURLWithPath: "/recovery/setup/source.libnotes"),
+      iCloudIdentityTokenData: nil,
+      phase: .staged
+    )
+    let encoded = try JSONEncoder().encode(operation)
+    var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    object.removeValue(forKey: "iCloudIdentityTokenData")
+    let oldRecord = try JSONSerialization.data(withJSONObject: object)
+
+    let decoded = try JSONDecoder().decode(LibrarySetupOperation.self, from: oldRecord)
+
+    XCTAssertNil(decoded.iCloudIdentityTokenData)
+    XCTAssertEqual(decoded.id, operation.id)
+  }
+
   func testUnrelatedLibraryImportPreservesSourceAndDistinctNoteIDs() async throws {
     let directory = try TestDirectory(name: "Import O'Brien 資料")
     addTeardownBlock { directory.remove() }
@@ -219,7 +240,8 @@ final class NativeLibraryTransferCoordinatorTests: XCTestCase {
     let operation = try await coordinator.initialize(
       from: sourceURL,
       at: destinationURL,
-      location: .local
+      location: .local,
+      iCloudIdentityTokenData: nil
     )
 
     XCTAssertEqual(operation.phase, .verified)
@@ -256,13 +278,19 @@ final class NativeLibraryTransferCoordinatorTests: XCTestCase {
     )
 
     do {
-      _ = try await interrupted.initialize(from: sourceURL, at: destinationURL, location: .local)
+      _ = try await interrupted.initialize(
+        from: sourceURL,
+        at: destinationURL,
+        location: .iCloud,
+        iCloudIdentityTokenData: Data([7])
+      )
       XCTFail("Expected publication to be interrupted")
     } catch TestError.couldNotOpenDatabase {
       // Expected.
     }
     let pending = try XCTUnwrap(store.operation)
     XCTAssertEqual(pending.phase, .staged)
+    XCTAssertEqual(pending.iCloudIdentityTokenData, Data([7]))
     XCTAssertTrue(FileManager.default.fileExists(atPath: pending.stagedSourceURL.path))
 
     let resumed = LibrarySetupCoordinator(

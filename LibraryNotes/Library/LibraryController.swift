@@ -141,7 +141,7 @@ final class LibraryController {
       locationResolver: locationResolver,
       discoveryService: LibraryDiscoveryService(
         fileExists: { _ in true },
-        discoverCloud: { canonicalURL, _ in
+        discoverCloud: { canonicalURL, _, _ in
           LibraryCloudDiscovery(canonicalURL: canonicalURL, duplicateURLs: [])
         },
         currentICloudIdentityTokenData: { nil },
@@ -213,6 +213,14 @@ final class LibraryController {
         suggestedLocation: context.suggestedLocation,
         candidates: setupCandidates(additional: [])
       ))
+      return
+    }
+    if case .recoveryRequired(let failure) = state {
+      state = .recoveryRequired(LibraryOpenFailure(
+        selection: failure.selection,
+        error: failure.error,
+        candidates: setupCandidates(additional: [])
+      ))
     }
   }
 
@@ -270,36 +278,46 @@ final class LibraryController {
     state = .initializing(location)
     do {
       let destinationURL = try locationResolver.url(for: location)
-      let identityTokenData = try identityTokenData(for: location)
       let operation: LibrarySetupOperation
       if let pendingOperation = try setupCoordinator.pendingOperation() {
+        try validateIdentity(
+          expectedTokenData: pendingOperation.iCloudIdentityTokenData,
+          for: pendingOperation.location
+        )
         do {
           operation = try await setupCoordinator.resume(pendingOperation)
         } catch LibrarySetupError.missingStagedSource {
           // Choosing a new recovery source explicitly replaces an unusable interrupted operation.
           setupCoordinator.complete(pendingOperation)
+          let identityTokenData = try identityTokenData(for: location)
           operation = try await setupCoordinator.initialize(
             from: firstSourceURL,
             at: destinationURL,
-            location: location
+            location: location,
+            iCloudIdentityTokenData: identityTokenData
           )
         }
       } else {
+        let identityTokenData = try identityTokenData(for: location)
         operation = try await setupCoordinator.initialize(
           from: firstSourceURL,
           at: destinationURL,
-          location: location
+          location: location,
+          iCloudIdentityTokenData: identityTokenData
         )
       }
       let selection = LibrarySelection(
         location: operation.location,
         isSetupComplete: true,
-        iCloudIdentityTokenData: identityTokenData
+        iCloudIdentityTokenData: operation.iCloudIdentityTokenData
       )
       let session = try await openAndActivate(
         url: operation.destinationURL,
         selection: selection,
-        recoveryCandidates: []
+        recoveryCandidates: discoveryCandidates(
+          registeredCandidateURLs,
+          excluding: operation.destinationURL
+        )
       )
       do {
         try selectionStore.save(selection)
@@ -385,16 +403,23 @@ final class LibraryController {
     if let pendingOperation = try setupCoordinator.pendingOperation() {
       state = .initializing(pendingOperation.location)
       do {
+        try validateIdentity(
+          expectedTokenData: pendingOperation.iCloudIdentityTokenData,
+          for: pendingOperation.location
+        )
         let operation = try await setupCoordinator.resume(pendingOperation)
-        let resumedSelection = try LibrarySelection(
+        let resumedSelection = LibrarySelection(
           location: operation.location,
           isSetupComplete: true,
-          iCloudIdentityTokenData: identityTokenData(for: operation.location)
+          iCloudIdentityTokenData: operation.iCloudIdentityTokenData
         )
         let session = try await openAndActivate(
           url: operation.destinationURL,
           selection: resumedSelection,
-          recoveryCandidates: []
+          recoveryCandidates: discoveryCandidates(
+            registeredCandidateURLs,
+            excluding: operation.destinationURL
+          )
         )
         try selectionStore.save(resumedSelection)
         setupCoordinator.complete(operation)
@@ -420,19 +445,24 @@ final class LibraryController {
 
     state = .discoveringCloud
     do {
-      let discovery = try await discoveryService.discoverCloud(cloudURL) { [weak self] in
-        self?.state = .downloadingCloud
-      }
+      let discovery = try await discoveryService.discoverCloud(
+        cloudURL,
+        { [weak self] in self?.state = .downloadingCloud },
+        { [weak self] url in self?.registerLegacyCandidate(url) }
+      )
       if let canonicalURL = discovery.canonicalURL {
         let selection = try LibrarySelection(
           location: .iCloud,
           isSetupComplete: true,
-          iCloudIdentityTokenData: discoveryService.currentICloudIdentityTokenData()
+          iCloudIdentityTokenData: identityTokenData(for: .iCloud)
         )
         let session = try await openAndActivate(
           url: canonicalURL,
           selection: selection,
-          recoveryCandidates: discoveryCandidates(discovery.duplicateURLs, excluding: canonicalURL)
+          recoveryCandidates: discoveryCandidates(
+            discovery.duplicateURLs + registeredCandidateURLs,
+            excluding: canonicalURL
+          )
         )
         do {
           try selectionStore.save(selection)
@@ -477,11 +507,17 @@ final class LibraryController {
     case .iCloud:
       state = .discoveringCloud
       do {
-        let discovery = try await discoveryService.discoverCloud(canonicalURL) { [weak self] in
-          self?.state = .downloadingCloud
-        }
+        let discovery = try await discoveryService.discoverCloud(
+          canonicalURL,
+          { [weak self] in self?.state = .downloadingCloud },
+          { [weak self] url in self?.registerLegacyCandidate(url) }
+        )
         guard let discoveredURL = discovery.canonicalURL else {
-          return try failLaunch(selection: selection, error: LibraryControllerError.selectedLibraryMissing)
+          return try failLaunch(
+            selection: selection,
+            error: LibraryControllerError.selectedLibraryMissing,
+            additionalCandidateURLs: discovery.duplicateURLs
+          )
         }
         recoveryCandidates = discoveryCandidates(
           discovery.duplicateURLs + registeredCandidateURLs,
@@ -543,24 +579,41 @@ final class LibraryController {
   private func identityTokenData(for location: LibraryStorageLocation) throws -> Data? {
     switch location {
     case .local:
-      nil
+      return nil
     case .iCloud:
-      try discoveryService.currentICloudIdentityTokenData()
+      guard let tokenData = try discoveryService.currentICloudIdentityTokenData() else {
+        throw LibraryDiscoveryError.iCloudIdentityUnavailable
+      }
+      return tokenData
     }
   }
 
   private func validateIdentity(for selection: LibrarySelection) throws {
-    guard selection.location == .iCloud, let expected = selection.iCloudIdentityTokenData else { return }
-    guard try discoveryService.currentICloudIdentityTokenData() == expected else {
+    try validateIdentity(expectedTokenData: selection.iCloudIdentityTokenData, for: selection.location)
+  }
+
+  private func validateIdentity(
+    expectedTokenData: Data?,
+    for location: LibraryStorageLocation
+  ) throws {
+    guard location == .iCloud else { return }
+    guard let expectedTokenData else {
+      throw LibraryDiscoveryError.iCloudIdentityUnavailable
+    }
+    guard try discoveryService.currentICloudIdentityTokenData() == expectedTokenData else {
       throw LibraryDiscoveryError.iCloudAccountChanged
     }
   }
 
-  private func failLaunch<T>(selection: LibrarySelection?, error: any Error) throws -> T {
+  private func failLaunch<T>(
+    selection: LibrarySelection?,
+    error: any Error,
+    additionalCandidateURLs: [URL] = []
+  ) throws -> T {
     state = .recoveryRequired(LibraryOpenFailure(
       selection: selection,
       error: error,
-      candidates: setupCandidates(additional: [])
+      candidates: setupCandidates(additional: additionalCandidateURLs)
     ))
     throw error
   }
@@ -573,7 +626,8 @@ private final class UnavailableLibrarySetupCoordinator: LibrarySetupCoordinating
   func initialize(
     from sourceURL: URL,
     at destinationURL: URL,
-    location: LibraryStorageLocation
+    location: LibraryStorageLocation,
+    iCloudIdentityTokenData: Data?
   ) async throws -> LibrarySetupOperation {
     throw LibraryControllerError.setupNotAvailable
   }

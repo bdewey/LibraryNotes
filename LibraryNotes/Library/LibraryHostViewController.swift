@@ -93,17 +93,40 @@ final class LibraryHostViewController: UIViewController {
   }
 
   private func showRecovery(_ failure: LibraryOpenFailure) {
+    let location = recoveryLocation(for: failure)
+    var actions = failure.candidates.map { candidate in
+      (
+        "Recover from \(candidate.displayName)",
+        { [weak self] in
+          guard let self else { return }
+          initializeLibrary(from: [candidate.url], at: location)
+        }
+      )
+    }
+    actions.append(("Retry", { [weak self] in
+      guard let self else { return }
+      openLibrary()
+    }))
+    actions.append(("Recover from File…", { [weak self] in
+      guard let self else { return }
+      chooseSetupFiles(for: location)
+    }))
     showStatus(
       title: "Library Unavailable",
       message: failure.error.localizedDescription,
       showsActivity: false,
-      actions: [
-        ("Retry", { [weak self] in self?.openLibrary() }),
-        ("Recover from File…", { [weak self] in
-          self?.chooseSetupFiles(for: failure.selection?.location ?? .local)
-        }),
-      ]
+      actions: actions
     )
+  }
+
+  private func recoveryLocation(for failure: LibraryOpenFailure) -> LibraryStorageLocation {
+    if failure.error is LibraryLocationError { return .local }
+    if let discoveryError = failure.error as? LibraryDiscoveryError,
+       case .iCloudIdentityUnavailable = discoveryError
+    {
+      return .local
+    }
+    return failure.selection?.location ?? .local
   }
 
   private func chooseSetupFiles(for location: LibraryStorageLocation) {

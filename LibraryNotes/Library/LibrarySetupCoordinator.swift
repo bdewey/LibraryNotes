@@ -15,6 +15,7 @@ struct LibrarySetupOperation: Codable, Equatable {
   let destinationURL: URL
   let stagingDirectoryURL: URL
   let stagedSourceURL: URL
+  let iCloudIdentityTokenData: Data?
   var phase: Phase
 }
 
@@ -73,7 +74,8 @@ protocol LibrarySetupCoordinating {
   func initialize(
     from sourceURL: URL,
     at destinationURL: URL,
-    location: LibraryStorageLocation
+    location: LibraryStorageLocation,
+    iCloudIdentityTokenData: Data?
   ) async throws -> LibrarySetupOperation
   func resume(_ operation: LibrarySetupOperation) async throws -> LibrarySetupOperation
   func complete(_ operation: LibrarySetupOperation)
@@ -124,7 +126,8 @@ final class LibrarySetupCoordinator: LibrarySetupCoordinating {
   func initialize(
     from sourceURL: URL,
     at destinationURL: URL,
-    location: LibraryStorageLocation
+    location: LibraryStorageLocation,
+    iCloudIdentityTokenData: Data?
   ) async throws -> LibrarySetupOperation {
     guard try operationStore.load() == nil else {
       throw LibrarySetupError.operationAlreadyInProgress
@@ -150,6 +153,7 @@ final class LibrarySetupCoordinator: LibrarySetupCoordinating {
       destinationURL: destinationURL,
       stagingDirectoryURL: stagingDirectoryURL,
       stagedSourceURL: stagedSourceURL,
+      iCloudIdentityTokenData: iCloudIdentityTokenData,
       phase: .staged
     )
     try operationStore.save(operation)

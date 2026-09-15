@@ -47,6 +47,7 @@ enum LibraryDiscoveryError: Error, LocalizedError {
   case metadataQueryCouldNotStart
   case metadataQueryTimedOut
   case downloadTimedOut(String)
+  case iCloudIdentityUnavailable
   case iCloudAccountChanged
 
   var errorDescription: String? {
@@ -57,6 +58,8 @@ enum LibraryDiscoveryError: Error, LocalizedError {
       "Dogeared could not determine whether your iCloud library exists. Try again when iCloud Drive is available."
     case .downloadTimedOut(let filename):
       "\(filename) was found in iCloud, but its contents are not available yet. Try downloading it again."
+    case .iCloudIdentityUnavailable:
+      "Dogeared could not verify the current iCloud account."
     case .iCloudAccountChanged:
       "The iCloud account is different from the account selected for this library."
     }
@@ -65,7 +68,11 @@ enum LibraryDiscoveryError: Error, LocalizedError {
 
 @MainActor
 struct LibraryDiscoveryService {
-  typealias CloudDiscovery = @MainActor (URL, @escaping @MainActor () -> Void) async throws -> LibraryCloudDiscovery
+  typealias CloudDiscovery = @MainActor (
+    URL,
+    @escaping @MainActor () -> Void,
+    @escaping @MainActor (URL) -> Void
+  ) async throws -> LibraryCloudDiscovery
 
   var fileExists: (URL) -> Bool
   var discoverCloud: CloudDiscovery
@@ -136,10 +143,11 @@ extension LibraryDiscoveryService {
   static var live: Self {
     Self(
       fileExists: { FileManager.default.fileExists(atPath: $0.path) },
-      discoverCloud: { canonicalURL, downloadStarted in
+      discoverCloud: { canonicalURL, downloadStarted, duplicateAvailable in
         try await LiveCloudLibraryDiscovery.discover(
           canonicalURL: canonicalURL,
-          downloadStarted: downloadStarted
+          downloadStarted: downloadStarted,
+          duplicateAvailable: duplicateAvailable
         )
       },
       currentICloudIdentityTokenData: {
@@ -182,23 +190,26 @@ private final class LiveCloudLibraryDiscovery {
   }
 
   private let query = NSMetadataQuery()
+  private static var monitoredDuplicateURLs = Set<URL>()
   private var observers: [NSObjectProtocol] = []
   private var continuation: CheckedContinuation<[CloudItem], any Error>?
   private var timeoutTask: Task<Void, Never>?
 
   static func discover(
     canonicalURL: URL,
-    downloadStarted: @escaping @MainActor () -> Void
+    downloadStarted: @escaping @MainActor () -> Void,
+    duplicateAvailable: @escaping @MainActor (URL) -> Void
   ) async throws -> LibraryCloudDiscovery {
     let items = try await LiveCloudLibraryDiscovery().queryItems()
     let matchingItems = items.filter { Self.isPlausibleCanonicalSibling($0.url.lastPathComponent) }
     let canonicalItem = matchingItems.first(where: { $0.url.lastPathComponent == LibraryLocationResolver.canonicalFilename })
-    let duplicateURLs = matchingItems
-      .map(\.url)
-      .filter { $0.lastPathComponent != LibraryLocationResolver.canonicalFilename }
+    var duplicateURLs: [URL] = []
     for duplicateItem in matchingItems where duplicateItem.url.lastPathComponent != LibraryLocationResolver.canonicalFilename {
-      if !Self.isDownloaded(status: duplicateItem.downloadingStatus, url: duplicateItem.url) {
+      if Self.isDownloaded(status: duplicateItem.downloadingStatus, url: duplicateItem.url) {
+        duplicateURLs.append(duplicateItem.url)
+      } else {
         try? FileManager.default.startDownloadingUbiquitousItem(at: duplicateItem.url)
+        monitorDownload(of: duplicateItem.url, completion: duplicateAvailable)
       }
     }
 
@@ -294,5 +305,22 @@ private final class LiveCloudLibraryDiscovery {
     }
     let values = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
     return values?.ubiquitousItemDownloadingStatus == .current
+  }
+
+  private static func monitorDownload(
+    of url: URL,
+    completion: @escaping @MainActor (URL) -> Void
+  ) {
+    guard monitoredDuplicateURLs.insert(url).inserted else { return }
+    Task { @MainActor in
+      defer { monitoredDuplicateURLs.remove(url) }
+      while !Task.isCancelled {
+        if isDownloaded(status: nil, url: url) {
+          completion(url)
+          return
+        }
+        try? await Task.sleep(for: .seconds(1))
+      }
+    }
   }
 }
