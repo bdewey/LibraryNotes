@@ -105,7 +105,8 @@ final class NativeLibraryTransferCoordinator {
     recoveryRootURL: URL? = nil,
     exportRootURL: URL? = nil,
     commitPendingEdits: @escaping CommitPendingEdits = {},
-    fileManager: FileManager = .default
+    fileManager: FileManager = .default,
+    sourceSnapshotter: NativeLibrarySourceSnapshotter? = nil
   ) {
     self.database = database
     self.commitPendingEdits = commitPendingEdits
@@ -113,6 +114,7 @@ final class NativeLibraryTransferCoordinator {
     self.recoveryRootURL = recoveryRootURL ?? Self.defaultRecoveryRootURL(fileManager: fileManager)
     self.exportRootURL = exportRootURL ?? fileManager.temporaryDirectory
       .appendingPathComponent("Dogeared Library Exports", isDirectory: true)
+    self.sourceSnapshotter = sourceSnapshotter ?? NativeLibrarySourceSnapshotter(fileManager: fileManager)
   }
 
   private struct PendingSave {
@@ -125,6 +127,7 @@ final class NativeLibraryTransferCoordinator {
   private let fileManager: FileManager
   private let recoveryRootURL: URL
   private let exportRootURL: URL
+  private let sourceSnapshotter: NativeLibrarySourceSnapshotter
   private var isPerformingCommit = false
   private var pendingSave: PendingSave?
 
@@ -142,7 +145,7 @@ final class NativeLibraryTransferCoordinator {
     try fileManager.createDirectory(at: stagingDirectoryURL, withIntermediateDirectories: true)
 
     do {
-      let stagedSourceURL = try captureSourceAndConflicts(
+      let stagedSourceURL = try sourceSnapshotter.captureSourceAndConflicts(
         sourceURL,
         in: stagingDirectoryURL
       )
@@ -274,56 +277,6 @@ final class NativeLibraryTransferCoordinator {
     return exportURL
   }
 
-  private func captureSourceAndConflicts(_ sourceURL: URL, in directoryURL: URL) throws -> URL {
-    let didAccessSecurityScopedResource = sourceURL.startAccessingSecurityScopedResource()
-    defer {
-      if didAccessSecurityScopedResource {
-        sourceURL.stopAccessingSecurityScopedResource()
-      }
-    }
-
-    let primaryURL = directoryURL.appendingPathComponent("source.libnotes")
-    try coordinatedCopy(from: sourceURL, to: primaryURL)
-    _ = try NoteDatabaseSnapshotValidator.validate(url: primaryURL)
-
-    let conflictVersions = NSFileVersion.unresolvedConflictVersionsOfItem(at: sourceURL) ?? []
-    guard !conflictVersions.isEmpty else { return primaryURL }
-
-    let stagedDatabase = try NoteDatabase(
-      fileURL: primaryURL,
-      authorDescription: "Native import conflict staging",
-      coordinatesFileAccess: false
-    )
-    for (index, version) in conflictVersions.enumerated() {
-      let conflictURL = version.url
-      let stagedConflictURL = directoryURL.appendingPathComponent("conflict-\(index).libnotes")
-      try coordinatedCopy(from: conflictURL, to: stagedConflictURL)
-      _ = try NoteDatabaseSnapshotValidator.validate(url: stagedConflictURL)
-      let conflictDatabase = try NoteDatabase(
-        fileURL: stagedConflictURL,
-        authorDescription: "Native import conflict",
-        coordinatesFileAccess: false
-      )
-      try stagedDatabase.merge(other: conflictDatabase)
-    }
-    return primaryURL
-  }
-
-  private func coordinatedCopy(from sourceURL: URL, to destinationURL: URL) throws {
-    let coordinator = NSFileCoordinator(filePresenter: nil)
-    var coordinationError: NSError?
-    var copyError: (any Error)?
-    coordinator.coordinate(readingItemAt: sourceURL, options: .withoutChanges, error: &coordinationError) { coordinatedURL in
-      do {
-        try fileManager.copyItem(at: coordinatedURL, to: destinationURL)
-      } catch {
-        copyError = error
-      }
-    }
-    if let coordinationError { throw coordinationError }
-    if let copyError { throw copyError }
-  }
-
   /// KeyValueCRDT's current `VACUUM INTO` implementation does not escape apostrophes in paths.
   /// Snapshot to a private safe name first, then copy the completed SQLite file to its user-visible path.
   private func writeDatabaseSnapshot(to destinationURL: URL) throws {
@@ -381,7 +334,7 @@ final class NativeLibraryTransferCoordinator {
     }
   }
 
-  private static func defaultRecoveryRootURL(fileManager: FileManager) -> URL {
+  static func defaultRecoveryRootURL(fileManager: FileManager) -> URL {
     let applicationSupportURL = (try? fileManager.url(
       for: .applicationSupportDirectory,
       in: .userDomainMask,
@@ -391,5 +344,65 @@ final class NativeLibraryTransferCoordinator {
     return applicationSupportURL
       .appendingPathComponent("Library", isDirectory: true)
       .appendingPathComponent("Recovery", isDirectory: true)
+  }
+}
+
+/// Creates private, coordinated, validated source snapshots for import and initial adoption.
+@MainActor
+final class NativeLibrarySourceSnapshotter {
+  init(fileManager: FileManager = .default) {
+    self.fileManager = fileManager
+  }
+
+  private let fileManager: FileManager
+
+  func captureSourceAndConflicts(_ sourceURL: URL, in directoryURL: URL) throws -> URL {
+    let didAccessSecurityScopedResource = sourceURL.startAccessingSecurityScopedResource()
+    defer {
+      if didAccessSecurityScopedResource {
+        sourceURL.stopAccessingSecurityScopedResource()
+      }
+    }
+
+    let primaryURL = directoryURL.appendingPathComponent("source.libnotes")
+    try coordinatedCopy(from: sourceURL, to: primaryURL)
+    _ = try NoteDatabaseSnapshotValidator.validate(url: primaryURL)
+
+    let conflictVersions = NSFileVersion.unresolvedConflictVersionsOfItem(at: sourceURL) ?? []
+    guard !conflictVersions.isEmpty else { return primaryURL }
+
+    let stagedDatabase = try NoteDatabase(
+      fileURL: primaryURL,
+      authorDescription: "Native import conflict staging",
+      coordinatesFileAccess: false
+    )
+    for (index, version) in conflictVersions.enumerated() {
+      let conflictURL = version.url
+      let stagedConflictURL = directoryURL.appendingPathComponent("conflict-\(index).libnotes")
+      try coordinatedCopy(from: conflictURL, to: stagedConflictURL)
+      _ = try NoteDatabaseSnapshotValidator.validate(url: stagedConflictURL)
+      let conflictDatabase = try NoteDatabase(
+        fileURL: stagedConflictURL,
+        authorDescription: "Native import conflict",
+        coordinatesFileAccess: false
+      )
+      try stagedDatabase.merge(other: conflictDatabase)
+    }
+    return primaryURL
+  }
+
+  private func coordinatedCopy(from sourceURL: URL, to destinationURL: URL) throws {
+    let coordinator = NSFileCoordinator(filePresenter: nil)
+    var coordinationError: NSError?
+    var copyError: (any Error)?
+    coordinator.coordinate(readingItemAt: sourceURL, options: .withoutChanges, error: &coordinationError) { coordinatedURL in
+      do {
+        try fileManager.copyItem(at: coordinatedURL, to: destinationURL)
+      } catch {
+        copyError = error
+      }
+    }
+    if let coordinationError { throw coordinationError }
+    if let copyError { throw copyError }
   }
 }

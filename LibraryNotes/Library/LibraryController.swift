@@ -3,8 +3,8 @@
 import Combine
 import Foundation
 import LibraryNotesCore
+import UIKit
 
-/// Interface to the open document that stores the library.
 @MainActor
 protocol LibraryDocument: AnyObject, Sendable {
   var database: NoteDatabase { get }
@@ -20,17 +20,33 @@ struct LibrarySession {
   let fileURL: URL
   let location: LibraryStorageLocation
   let generation: UUID
+  let recoveryCandidates: [LibraryCandidate]
+}
+
+struct LibrarySetupContext {
+  enum CloudAvailability {
+    case available
+    case unavailable(String)
+  }
+
+  let cloudAvailability: CloudAvailability
+  let suggestedLocation: LibraryStorageLocation
+  let candidates: [LibraryCandidate]
 }
 
 struct LibraryOpenFailure {
   let selection: LibrarySelection?
   let error: any Error
+  let candidates: [LibraryCandidate]
 }
 
 enum LibraryOpenState {
   case idle
+  case discoveringCloud
+  case downloadingCloud
   case opening(LibrarySelection)
-  case setupRequired
+  case initializing(LibraryStorageLocation)
+  case setupRequired(LibrarySetupContext)
   case ready(LibrarySession)
   case recoveryRequired(LibraryOpenFailure)
 }
@@ -38,6 +54,9 @@ enum LibraryOpenState {
 enum LibraryControllerError: Error, LocalizedError {
   case setupRequired
   case supersededOpen
+  case selectedLibraryMissing
+  case starterLibraryMissing
+  case setupNotAvailable
 
   var errorDescription: String? {
     switch self {
@@ -45,22 +64,31 @@ enum LibraryControllerError: Error, LocalizedError {
       "Library setup has not been completed."
     case .supersededOpen:
       "The library open request was replaced by a newer request."
+    case .selectedLibraryMissing:
+      "The selected library is missing. Dogeared will not create a replacement without your permission."
+    case .starterLibraryMissing:
+      "The bundled starter library could not be found."
+    case .setupNotAvailable:
+      "Library setup is not currently available."
     }
   }
 }
 
-/// Manages the single library used by the application.
+/// Manages discovery, setup, and the single library used by the application.
 @MainActor
 final class LibraryController {
   typealias DocumentOpener = @MainActor (URL, String) async throws -> any LibraryDocument
 
   @Published private(set) var state: LibraryOpenState = .idle
 
-  private struct OpenAttempt {
+  private struct LaunchAttempt {
     let id: UUID
-    let selection: LibrarySelection
-    let generation: UUID
-    let task: Task<any LibraryDocument, any Error>
+    let task: Task<LibrarySession, any Error>
+  }
+
+  private struct InitializationAttempt {
+    let id: UUID
+    let task: Task<LibrarySession, any Error>
   }
 
   private struct ActiveLibrary {
@@ -70,146 +98,269 @@ final class LibraryController {
 
   private let selectionStore: any LibrarySelectionStoring
   private let locationResolver: LibraryLocationResolver
+  private let discoveryService: LibraryDiscoveryService
+  private let setupCoordinator: any LibrarySetupCoordinating
+  private let candidateHistoryStore: any LibraryCandidateHistoryStoring
   private let authorDescription: String
   private let documentOpener: DocumentOpener
+  private let starterLibraryURL: () -> URL?
 
-  private var openAttempt: OpenAttempt?
+  private var launchAttempt: LaunchAttempt?
+  private var initializationAttempt: InitializationAttempt?
   private var activeLibrary: ActiveLibrary?
+  private var registeredCandidateURLs: [URL] = []
 
   init(
+    selectionStore: any LibrarySelectionStoring,
+    locationResolver: LibraryLocationResolver,
+    discoveryService: LibraryDiscoveryService,
+    setupCoordinator: any LibrarySetupCoordinating,
+    candidateHistoryStore: any LibraryCandidateHistoryStoring,
+    authorDescription: String,
+    starterLibraryURL: @escaping () -> URL?,
+    documentOpener: @escaping DocumentOpener
+  ) {
+    self.selectionStore = selectionStore
+    self.locationResolver = locationResolver
+    self.discoveryService = discoveryService
+    self.setupCoordinator = setupCoordinator
+    self.candidateHistoryStore = candidateHistoryStore
+    self.authorDescription = authorDescription
+    self.starterLibraryURL = starterLibraryURL
+    self.documentOpener = documentOpener
+  }
+
+  convenience init(
     selectionStore: any LibrarySelectionStoring,
     locationResolver: LibraryLocationResolver,
     authorDescription: String,
     documentOpener: @escaping DocumentOpener
   ) {
-    self.selectionStore = selectionStore
-    self.locationResolver = locationResolver
-    self.authorDescription = authorDescription
-    self.documentOpener = documentOpener
-  }
-
-  /// Initializes a controller with production defaults.
-  /// - Parameters:
-  ///   - authorDescription: Human-readable description of the device or process authoring CRDT changes.
-  convenience init(
-    selectionStore: any LibrarySelectionStoring = UserDefaultsLibrarySelectionStore(),
-    locationResolver: LibraryLocationResolver = .live,
-    authorDescription: String
-  ) {
     self.init(
       selectionStore: selectionStore,
       locationResolver: locationResolver,
+      discoveryService: LibraryDiscoveryService(
+        fileExists: { _ in true },
+        discoverCloud: { canonicalURL, _ in
+          LibraryCloudDiscovery(canonicalURL: canonicalURL, duplicateURLs: [])
+        },
+        currentICloudIdentityTokenData: { nil },
+        legacyCandidateURLs: { [] }
+      ),
+      setupCoordinator: UnavailableLibrarySetupCoordinator(),
+      candidateHistoryStore: InMemoryLibraryCandidateHistoryStore(),
       authorDescription: authorDescription,
-      documentOpener: { url, authorDescription in
-        try await NoteDatabaseDocumentWrapper(fileURL: url, authorDescription: authorDescription)
-      }
+      starterLibraryURL: { nil },
+      documentOpener: documentOpener
     )
   }
 
-  var currentSession: LibrarySession? {
-    activeLibrary?.session
-  }
-
-  func selectedLibrary() throws -> LibrarySelection? {
-    try selectionStore.load()
-  }
-
-  func recordSelection(_ selection: LibrarySelection) throws {
-    try selectionStore.save(selection)
-  }
-
-  func clearSelection() {
-    selectionStore.clear()
-  }
-
-  /// Opens the selected library.
-  /// - Returns: The active ``LibrarySession``.
-  /// - Throws: ``LibraryControllerError.setupRequired`` if library setup has not finished, or
-  ///   ``LibraryControllerError.supersededOpen`` if teardown or a newer transition invalidates the open operation.
-  func openSelectedLibrary() async throws -> LibrarySession {
-    if let activeLibrary {
-      return activeLibrary.session
+  convenience init(
+    selectionStore: any LibrarySelectionStoring = UserDefaultsLibrarySelectionStore(),
+    locationResolver: LibraryLocationResolver = .live,
+    discoveryService: LibraryDiscoveryService = .live,
+    candidateHistoryStore: any LibraryCandidateHistoryStoring = UserDefaultsLibraryCandidateHistoryStore(),
+    authorDescription: String
+  ) {
+    let documentOpener: DocumentOpener = { url, authorDescription in
+      try await NoteDatabaseDocumentWrapper(fileURL: url, authorDescription: authorDescription)
     }
+    self.init(
+      selectionStore: selectionStore,
+      locationResolver: locationResolver,
+      discoveryService: discoveryService,
+      setupCoordinator: LibrarySetupCoordinator(
+        authorDescription: authorDescription,
+        documentOpener: documentOpener
+      ),
+      candidateHistoryStore: candidateHistoryStore,
+      authorDescription: authorDescription,
+      starterLibraryURL: { Bundle.main.url(forResource: "library", withExtension: "libnotes") },
+      documentOpener: documentOpener
+    )
+  }
 
-    let attempt: OpenAttempt
-    if let openAttempt {
-      attempt = openAttempt
-    } else {
-      let selection: LibrarySelection?
-      do {
-        selection = try selectionStore.load()
-      } catch {
-        state = .recoveryRequired(LibraryOpenFailure(selection: nil, error: error))
-        throw error
-      }
-      guard let selection, selection.isSetupComplete else {
-        state = .setupRequired
-        throw LibraryControllerError.setupRequired
-      }
-      let url: URL
-      do {
-        url = try locationResolver.url(for: selection.location)
-      } catch {
-        state = .recoveryRequired(LibraryOpenFailure(selection: selection, error: error))
-        throw error
-      }
-      let id = UUID()
-      let generation = UUID()
-      let documentOpener = documentOpener
-      let authorDescription = authorDescription
-      let task = Task { @MainActor in
-        try await documentOpener(url, authorDescription)
-      }
-      attempt = OpenAttempt(
-        id: id,
-        selection: selection,
-        generation: generation,
-        task: task
-      )
-      openAttempt = attempt
-      state = .opening(selection)
+  var currentSession: LibrarySession? { activeLibrary?.session }
+
+  func selectedLibrary() throws -> LibrarySelection? { try selectionStore.load() }
+
+  func recordSelection(_ selection: LibrarySelection) throws { try selectionStore.save(selection) }
+
+  func clearSelection() { selectionStore.clear() }
+
+  func registerLegacyCandidate(_ url: URL) {
+    guard !registeredCandidateURLs.contains(where: { $0.standardizedFileURL == url.standardizedFileURL }) else {
+      return
     }
-
-    do {
-      let document = try await attempt.task.value
-      if let activeLibrary, activeLibrary.document === document {
-        return activeLibrary.session
-      }
-      guard openAttempt?.id == attempt.id else {
-        // Cancellation is cooperative, so an invalidated open may still return a document that must be closed.
-        _ = await document.close()
-        throw LibraryControllerError.supersededOpen
-      }
-
+    registeredCandidateURLs.append(url)
+    if let activeLibrary,
+       let candidate = discoveryCandidates([url], excluding: activeLibrary.session.fileURL).first
+    {
       let session = LibrarySession(
-        database: document.database,
-        fileURL: document.fileURL,
-        location: attempt.selection.location,
-        generation: attempt.generation
+        database: activeLibrary.session.database,
+        fileURL: activeLibrary.session.fileURL,
+        location: activeLibrary.session.location,
+        generation: activeLibrary.session.generation,
+        recoveryCandidates: activeLibrary.session.recoveryCandidates + [candidate]
       )
-      activeLibrary = ActiveLibrary(document: document, session: session)
-      openAttempt = nil
+      self.activeLibrary = ActiveLibrary(document: activeLibrary.document, session: session)
       state = .ready(session)
+      return
+    }
+    if case .setupRequired(let context) = state {
+      state = .setupRequired(LibrarySetupContext(
+        cloudAvailability: context.cloudAvailability,
+        suggestedLocation: context.suggestedLocation,
+        candidates: setupCandidates(additional: [])
+      ))
+    }
+  }
+
+  func openSelectedLibrary() async throws -> LibrarySession {
+    if let activeLibrary { return activeLibrary.session }
+    if let launchAttempt { return try await launchAttempt.task.value }
+
+    let id = UUID()
+    let task = Task { @MainActor [weak self] in
+      guard let self else { throw LibraryControllerError.supersededOpen }
+      return try await performLaunch(attemptID: id)
+    }
+    launchAttempt = LaunchAttempt(id: id, task: task)
+    do {
+      let session = try await task.value
+      if launchAttempt?.id == id { launchAttempt = nil }
       return session
     } catch {
-      if openAttempt?.id == attempt.id {
-        openAttempt = nil
-        state = .recoveryRequired(LibraryOpenFailure(selection: attempt.selection, error: error))
-      }
+      if launchAttempt?.id == id { launchAttempt = nil }
       throw error
     }
   }
 
-  func retryOpen() async throws -> LibrarySession {
-    try await openSelectedLibrary()
+  func retryOpen() async throws -> LibrarySession { try await openSelectedLibrary() }
+
+  func createNewLibrary(at location: LibraryStorageLocation) async throws -> LibrarySession {
+    guard let sourceURL = starterLibraryURL() else { throw LibraryControllerError.starterLibraryMissing }
+    return try await initializeLibrary(from: [sourceURL], at: location)
   }
 
-  /// Cancels an in-progress open and closes the active library, if any.
-  /// - Returns: The document's close result, or `true` when no active document needed closing.
+  func initializeLibrary(from sourceURLs: [URL], at location: LibraryStorageLocation) async throws -> LibrarySession {
+    if let initializationAttempt { return try await initializationAttempt.task.value }
+    let id = UUID()
+    let task = Task { @MainActor [weak self] in
+      guard let self else { throw LibraryControllerError.supersededOpen }
+      return try await performInitialization(from: sourceURLs, at: location)
+    }
+    initializationAttempt = InitializationAttempt(id: id, task: task)
+    do {
+      let session = try await task.value
+      if initializationAttempt?.id == id { initializationAttempt = nil }
+      return session
+    } catch {
+      if initializationAttempt?.id == id { initializationAttempt = nil }
+      throw error
+    }
+  }
+
+  private func performInitialization(
+    from sourceURLs: [URL],
+    at location: LibraryStorageLocation
+  ) async throws -> LibrarySession {
+    guard let firstSourceURL = sourceURLs.first else { throw LibraryControllerError.setupNotAvailable }
+    guard activeLibrary == nil, launchAttempt == nil else { throw LibrarySetupError.operationAlreadyInProgress }
+    state = .initializing(location)
+    do {
+      let destinationURL = try locationResolver.url(for: location)
+      let identityTokenData = try identityTokenData(for: location)
+      let operation: LibrarySetupOperation
+      if let pendingOperation = try setupCoordinator.pendingOperation() {
+        do {
+          operation = try await setupCoordinator.resume(pendingOperation)
+        } catch LibrarySetupError.missingStagedSource {
+          // Choosing a new recovery source explicitly replaces an unusable interrupted operation.
+          setupCoordinator.complete(pendingOperation)
+          operation = try await setupCoordinator.initialize(
+            from: firstSourceURL,
+            at: destinationURL,
+            location: location
+          )
+        }
+      } else {
+        operation = try await setupCoordinator.initialize(
+          from: firstSourceURL,
+          at: destinationURL,
+          location: location
+        )
+      }
+      let selection = LibrarySelection(
+        location: operation.location,
+        isSetupComplete: true,
+        iCloudIdentityTokenData: identityTokenData
+      )
+      let session = try await openAndActivate(
+        url: operation.destinationURL,
+        selection: selection,
+        recoveryCandidates: []
+      )
+      do {
+        try selectionStore.save(selection)
+      } catch {
+        _ = await tearDown()
+        throw error
+      }
+      setupCoordinator.complete(operation)
+
+      if sourceURLs.count > 1 {
+        let coordinator = NativeLibraryTransferCoordinator(database: session.database)
+        for sourceURL in sourceURLs.dropFirst() {
+          let preparation = try coordinator.prepareImport(from: sourceURL)
+          _ = try await coordinator.commit(preparation)
+        }
+      }
+      return session
+    } catch {
+      if let activeLibrary {
+        state = .ready(activeLibrary.session)
+        throw error
+      }
+      state = .recoveryRequired(LibraryOpenFailure(
+        selection: try? selectionStore.load(),
+        error: error,
+        candidates: setupCandidates(additional: sourceURLs)
+      ))
+      throw error
+    }
+  }
+
+  func importRecoveryCandidate(_ candidate: LibraryCandidate) async throws -> NativeLibraryImportResult {
+    guard let activeLibrary else { throw LibraryControllerError.setupNotAvailable }
+    let database = activeLibrary.session.database
+    let coordinator = NativeLibraryTransferCoordinator(
+      database: database,
+      commitPendingEdits: {
+        try UIApplication.shared.commitPendingLibraryEdits(for: database)
+      }
+    )
+    let preparation = try coordinator.prepareImport(from: candidate.url)
+    let result = try await coordinator.commit(preparation)
+    candidateHistoryStore.markHandled(candidate.id)
+    let session = LibrarySession(
+      database: database,
+      fileURL: activeLibrary.session.fileURL,
+      location: activeLibrary.session.location,
+      generation: activeLibrary.session.generation,
+      recoveryCandidates: activeLibrary.session.recoveryCandidates.filter { $0.id != candidate.id }
+    )
+    self.activeLibrary = ActiveLibrary(document: activeLibrary.document, session: session)
+    state = .ready(session)
+    return result
+  }
+
   @discardableResult
   func tearDown() async -> Bool {
-    openAttempt?.task.cancel()
-    openAttempt = nil
+    launchAttempt?.task.cancel()
+    launchAttempt = nil
+    initializationAttempt?.task.cancel()
+    initializationAttempt = nil
     let document = activeLibrary?.document
     activeLibrary = nil
     state = .idle
@@ -219,4 +370,226 @@ final class LibraryController {
   func isCurrent(generation: UUID) -> Bool {
     activeLibrary?.session.generation == generation
   }
+
+  private func performLaunch(attemptID: UUID) async throws -> LibrarySession {
+    let selection: LibrarySelection?
+    do {
+      selection = try selectionStore.load()
+    } catch {
+      return try failLaunch(selection: nil, error: error)
+    }
+
+    if let selection, selection.isSetupComplete {
+      return try await openExistingSelection(selection, attemptID: attemptID)
+    }
+    if let pendingOperation = try setupCoordinator.pendingOperation() {
+      state = .initializing(pendingOperation.location)
+      do {
+        let operation = try await setupCoordinator.resume(pendingOperation)
+        let resumedSelection = try LibrarySelection(
+          location: operation.location,
+          isSetupComplete: true,
+          iCloudIdentityTokenData: identityTokenData(for: operation.location)
+        )
+        let session = try await openAndActivate(
+          url: operation.destinationURL,
+          selection: resumedSelection,
+          recoveryCandidates: []
+        )
+        try selectionStore.save(resumedSelection)
+        setupCoordinator.complete(operation)
+        return session
+      } catch {
+        return try failLaunch(selection: selection, error: error)
+      }
+    }
+
+    let cloudURL: URL
+    do {
+      cloudURL = try locationResolver.url(for: .iCloud)
+    } catch LibraryLocationError.iCloudUnavailable {
+      state = .setupRequired(LibrarySetupContext(
+        cloudAvailability: .unavailable("iCloud Drive is unavailable. You can create a library on this device."),
+        suggestedLocation: .local,
+        candidates: setupCandidates(additional: [])
+      ))
+      throw LibraryControllerError.setupRequired
+    } catch {
+      return try failLaunch(selection: nil, error: error)
+    }
+
+    state = .discoveringCloud
+    do {
+      let discovery = try await discoveryService.discoverCloud(cloudURL) { [weak self] in
+        self?.state = .downloadingCloud
+      }
+      if let canonicalURL = discovery.canonicalURL {
+        let selection = try LibrarySelection(
+          location: .iCloud,
+          isSetupComplete: true,
+          iCloudIdentityTokenData: discoveryService.currentICloudIdentityTokenData()
+        )
+        let session = try await openAndActivate(
+          url: canonicalURL,
+          selection: selection,
+          recoveryCandidates: discoveryCandidates(discovery.duplicateURLs, excluding: canonicalURL)
+        )
+        do {
+          try selectionStore.save(selection)
+        } catch {
+          _ = await tearDown()
+          throw error
+        }
+        return session
+      }
+      state = .setupRequired(LibrarySetupContext(
+        cloudAvailability: .available,
+        suggestedLocation: .iCloud,
+        candidates: setupCandidates(additional: discovery.duplicateURLs)
+      ))
+      throw LibraryControllerError.setupRequired
+    } catch LibraryControllerError.setupRequired {
+      throw LibraryControllerError.setupRequired
+    } catch {
+      return try failLaunch(selection: nil, error: error)
+    }
+  }
+
+  private func openExistingSelection(
+    _ selection: LibrarySelection,
+    attemptID: UUID
+  ) async throws -> LibrarySession {
+    let canonicalURL: URL
+    do {
+      canonicalURL = try locationResolver.url(for: selection.location)
+      try validateIdentity(for: selection)
+    } catch {
+      return try failLaunch(selection: selection, error: error)
+    }
+
+    var recoveryCandidates: [LibraryCandidate] = []
+    switch selection.location {
+    case .local:
+      guard discoveryService.fileExists(canonicalURL) else {
+        return try failLaunch(selection: selection, error: LibraryControllerError.selectedLibraryMissing)
+      }
+      recoveryCandidates = discoveryCandidates(registeredCandidateURLs, excluding: canonicalURL)
+    case .iCloud:
+      state = .discoveringCloud
+      do {
+        let discovery = try await discoveryService.discoverCloud(canonicalURL) { [weak self] in
+          self?.state = .downloadingCloud
+        }
+        guard let discoveredURL = discovery.canonicalURL else {
+          return try failLaunch(selection: selection, error: LibraryControllerError.selectedLibraryMissing)
+        }
+        recoveryCandidates = discoveryCandidates(
+          discovery.duplicateURLs + registeredCandidateURLs,
+          excluding: discoveredURL
+        )
+      } catch {
+        return try failLaunch(selection: selection, error: error)
+      }
+    }
+    guard launchAttempt?.id == attemptID else { throw LibraryControllerError.supersededOpen }
+    do {
+      return try await openAndActivate(
+        url: canonicalURL,
+        selection: selection,
+        recoveryCandidates: recoveryCandidates
+      )
+    } catch LibraryControllerError.supersededOpen {
+      throw LibraryControllerError.supersededOpen
+    } catch {
+      return try failLaunch(selection: selection, error: error)
+    }
+  }
+
+  private func openAndActivate(
+    url: URL,
+    selection: LibrarySelection,
+    recoveryCandidates: [LibraryCandidate]
+  ) async throws -> LibrarySession {
+    state = .opening(selection)
+    let document = try await documentOpener(url, authorDescription)
+    guard !Task.isCancelled else {
+      _ = await document.close()
+      throw LibraryControllerError.supersededOpen
+    }
+    let session = LibrarySession(
+      database: document.database,
+      fileURL: document.fileURL,
+      location: selection.location,
+      generation: UUID(),
+      recoveryCandidates: recoveryCandidates
+    )
+    activeLibrary = ActiveLibrary(document: document, session: session)
+    state = .ready(session)
+    return session
+  }
+
+  private func setupCandidates(additional: [URL]) -> [LibraryCandidate] {
+    discoveryCandidates(
+      discoveryService.legacyCandidateURLs() + registeredCandidateURLs + additional,
+      excluding: nil
+    )
+  }
+
+  private func discoveryCandidates(_ urls: [URL], excluding excludedURL: URL?) -> [LibraryCandidate] {
+    discoveryService.candidates(from: urls, excluding: excludedURL)
+      .filter { !candidateHistoryStore.contains($0.id) }
+  }
+
+  private func identityTokenData(for location: LibraryStorageLocation) throws -> Data? {
+    switch location {
+    case .local:
+      nil
+    case .iCloud:
+      try discoveryService.currentICloudIdentityTokenData()
+    }
+  }
+
+  private func validateIdentity(for selection: LibrarySelection) throws {
+    guard selection.location == .iCloud, let expected = selection.iCloudIdentityTokenData else { return }
+    guard try discoveryService.currentICloudIdentityTokenData() == expected else {
+      throw LibraryDiscoveryError.iCloudAccountChanged
+    }
+  }
+
+  private func failLaunch<T>(selection: LibrarySelection?, error: any Error) throws -> T {
+    state = .recoveryRequired(LibraryOpenFailure(
+      selection: selection,
+      error: error,
+      candidates: setupCandidates(additional: [])
+    ))
+    throw error
+  }
+}
+
+@MainActor
+private final class UnavailableLibrarySetupCoordinator: LibrarySetupCoordinating {
+  func pendingOperation() throws -> LibrarySetupOperation? { nil }
+
+  func initialize(
+    from sourceURL: URL,
+    at destinationURL: URL,
+    location: LibraryStorageLocation
+  ) async throws -> LibrarySetupOperation {
+    throw LibraryControllerError.setupNotAvailable
+  }
+
+  func resume(_ operation: LibrarySetupOperation) async throws -> LibrarySetupOperation {
+    throw LibraryControllerError.setupNotAvailable
+  }
+
+  func complete(_ operation: LibrarySetupOperation) {}
+}
+
+@MainActor
+private final class InMemoryLibraryCandidateHistoryStore: LibraryCandidateHistoryStoring {
+  private var identifiers = Set<String>()
+
+  func contains(_ identifier: String) -> Bool { identifiers.contains(identifier) }
+
+  func markHandled(_ identifier: String) { identifiers.insert(identifier) }
 }

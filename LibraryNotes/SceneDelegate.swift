@@ -215,9 +215,8 @@ extension NSUserActivity {
     }
 
     if !isConfigured {
-      Logger.sceneDelegate.debug("Window has not yet been configured; creating document browser")
-      let browser = DocumentBrowserViewController(forOpening: [.kvcrdt, .libnotes])
-      window.rootViewController = browser
+      Logger.sceneDelegate.debug("Window has not yet been configured; opening the default library host")
+      configureDefaultLibraryHost(window)
       #if targetEnvironment(macCatalyst)
         // Set up a custom toolbar.
         let toolbar = NSToolbar(identifier: "main")
@@ -239,13 +238,32 @@ extension NSUserActivity {
     }
     switch activityType {
     case .openLibrary:
-      return configureLibraryWindow(window, userActivity: userActivity)
+      guard let url = try? userActivity.libraryURL else { return false }
+      libraryController?.registerLegacyCandidate(url)
+      configureDefaultLibraryHost(window)
+      return true
     case .studySession:
       return configureStudySessionWindow(window, userActivity: userActivity)
     case .showRandomQuotes:
       return configureQuotesWindow(window, userActivity: userActivity)
     case .quoteOfTheDay:
       return configureQuoteOfTheDayWindow(window, userActivity: userActivity)
+    }
+  }
+
+  private func configureDefaultLibraryHost(_ window: UIWindow) {
+    guard let libraryController else {
+      window.rootViewController = DocumentBrowserViewController(forOpening: [.kvcrdt, .libnotes])
+      return
+    }
+    window.rootViewController = LibraryHostViewController(libraryController: libraryController) { [weak self] session in
+      let viewController = NotebookViewController(database: session.database)
+      viewController.modalPresentationStyle = .fullScreen
+      viewController.modalTransitionStyle = .crossDissolve
+      viewController.view.tintColor = .systemOrange
+      self?.database = session.database
+      self?.topLevelViewController = viewController
+      return viewController
     }
   }
 
@@ -385,9 +403,11 @@ extension NSUserActivity {
         Logger.sceneDelegate.info("\(#function) Opening quote in the current scene: \(urlContext.url)")
         _ = configureWindow(window, userActivity: activity)
       } else {
-        let activity = try NSUserActivity.openLibrary(at: urlContext.url)
-        Logger.sceneDelegate.info("\(#function) Creating new scene to open \(urlContext.url)")
-        UIApplication.shared.requestSceneSessionActivation(nil, userActivity: activity, options: nil)
+        Logger.sceneDelegate.info("\(#function) Offering \(urlContext.url) for import into the default library")
+        libraryController?.registerLegacyCandidate(urlContext.url)
+        if let window, !(window.rootViewController is LibraryHostViewController) {
+          configureDefaultLibraryHost(window)
+        }
       }
     } catch {
       Logger.sceneDelegate.error("\(#function): Error handling URL: \(error)")

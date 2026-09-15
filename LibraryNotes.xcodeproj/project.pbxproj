@@ -104,6 +104,8 @@
 		D40600000000000000000005 /* LibraryControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40600000000000000000015 /* LibraryControllerTests.swift */; };
 		D40700000000000000000001 /* NativeLibraryTransferCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40700000000000000000011 /* NativeLibraryTransferCoordinator.swift */; };
 		D40700000000000000000002 /* NativeLibraryTransferCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40700000000000000000012 /* NativeLibraryTransferCoordinatorTests.swift */; };
+		D40800000000000000000001 /* LibraryDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40800000000000000000011 /* LibraryDiscovery.swift */; };
+		D40800000000000000000002 /* LibrarySetupCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40800000000000000000012 /* LibrarySetupCoordinator.swift */; };
 		D3FBC62E241D4DF6005DA8C2 /* SemanticColor.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3FBC62D241D4DF6005DA8C2 /* SemanticColor.swift */; };
 		D40000000000000000000048 /* NoteDatabaseDocumentWrapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40000000000000000000011 /* NoteDatabaseDocumentWrapper.swift */; };
 		D40000000000000000000049 /* PromptRendering.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40000000000000000000012 /* PromptRendering.swift */; };
@@ -238,6 +240,8 @@
 		D40600000000000000000015 /* LibraryControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryControllerTests.swift; sourceTree = "<group>"; };
 		D40700000000000000000011 /* NativeLibraryTransferCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeLibraryTransferCoordinator.swift; sourceTree = "<group>"; };
 		D40700000000000000000012 /* NativeLibraryTransferCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeLibraryTransferCoordinatorTests.swift; sourceTree = "<group>"; };
+		D40800000000000000000011 /* LibraryDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryDiscovery.swift; sourceTree = "<group>"; };
+		D40800000000000000000012 /* LibrarySetupCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySetupCoordinator.swift; sourceTree = "<group>"; };
 		D3D8337B26F9AA040011B450 /* library.libnotes */ = {isa = PBXFileReference; lastKnownFileType = file; path = library.libnotes; sourceTree = "<group>"; };
 		D3DBC2052F36762F0074E828 /* ReadingHistoryEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingHistoryEditorView.swift; sourceTree = "<group>"; };
 		D3DBC4072704A38200C18438 /* String+NameTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "String+NameTests.swift"; sourceTree = "<group>"; };
@@ -379,9 +383,11 @@
 			isa = PBXGroup;
 			children = (
 				D40600000000000000000013 /* LibraryController.swift */,
+				D40800000000000000000011 /* LibraryDiscovery.swift */,
 				D40600000000000000000014 /* LibraryHostViewController.swift */,
 				D40600000000000000000011 /* LibraryLocation.swift */,
 				D40600000000000000000012 /* LibrarySelectionStore.swift */,
+				D40800000000000000000012 /* LibrarySetupCoordinator.swift */,
 				D40700000000000000000011 /* NativeLibraryTransferCoordinator.swift */,
 			);
 			path = Library;
@@ -702,9 +708,11 @@
 			files = (
 				D40000000000000000000048 /* NoteDatabaseDocumentWrapper.swift in Sources */,
 				D40600000000000000000003 /* LibraryController.swift in Sources */,
+				D40800000000000000000001 /* LibraryDiscovery.swift in Sources */,
 				D40600000000000000000004 /* LibraryHostViewController.swift in Sources */,
 				D40600000000000000000001 /* LibraryLocation.swift in Sources */,
 				D40600000000000000000002 /* LibrarySelectionStore.swift in Sources */,
+				D40800000000000000000002 /* LibrarySetupCoordinator.swift in Sources */,
 				D40700000000000000000001 /* NativeLibraryTransferCoordinator.swift in Sources */,
 				D40000000000000000000049 /* PromptRendering.swift in Sources */,
 				D326464726821C53002C42A6 /* GrailDiaryGrammar+Styles.swift in Sources */,

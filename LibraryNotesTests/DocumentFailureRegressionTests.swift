@@ -41,6 +41,26 @@ final class DocumentFailureRegressionTests: XCTestCase {
     }
   }
 
+  func testLocalDocumentRefreshDoesNotRequestAnICloudDownload() async throws {
+    let url = FileManager.default.temporaryDirectory
+      .appendingPathComponent(UUID().uuidString)
+      .appendingPathExtension("libnotes")
+    defer { try? FileManager.default.removeItem(at: url) }
+    do {
+      let database = try NoteDatabase(fileURL: url, authorDescription: "local refresh fixture")
+      _ = try database.createNote(.simpleTest)
+    }
+    let document = try await NoteDatabaseDocumentWrapper(
+      fileURL: url,
+      authorDescription: "local refresh test"
+    )
+
+    XCTAssertNoThrow(try document.refresh())
+    XCTAssertNoThrow(try document.database.refresh())
+    let didClose = await document.close()
+    XCTAssertTrue(didClose)
+  }
+
   func testEditorRetainsPendingStateAfterFailedCommit() throws {
     let databaseURL = FileManager.default.temporaryDirectory
       .appendingPathComponent(UUID().uuidString)

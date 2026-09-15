@@ -48,7 +48,7 @@ public final class NoteDatabaseDocumentWrapper: Sendable {
       fileURL: fileURL,
       documentActions: NoteDatabaseDocumentActions(
         refresh: {
-          try FileManager.default.startDownloadingUbiquitousItem(at: fileURL)
+          try Self.requestUbiquitousDownloadIfNeeded(for: fileURL)
         },
         flush: {
           try await documentSaver.save(to: fileURL, for: .forOverwriting)
@@ -78,7 +78,7 @@ public final class NoteDatabaseDocumentWrapper: Sendable {
   }
 
   public func refresh() throws {
-    try FileManager.default.startDownloadingUbiquitousItem(at: fileURL)
+    try Self.requestUbiquitousDownloadIfNeeded(for: fileURL)
   }
 
   public func flush() async throws {
@@ -87,6 +87,12 @@ public final class NoteDatabaseDocumentWrapper: Sendable {
 
   public func merge(other: NoteDatabaseDocumentWrapper) throws {
     try database.merge(other: other.database)
+  }
+
+  private static func requestUbiquitousDownloadIfNeeded(for url: URL) throws {
+    let values = try url.resourceValues(forKeys: [.isUbiquitousItemKey])
+    guard values.isUbiquitousItem == true else { return }
+    try FileManager.default.startDownloadingUbiquitousItem(at: url)
   }
 }
 

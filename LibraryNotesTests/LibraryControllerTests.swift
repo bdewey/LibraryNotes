@@ -229,6 +229,311 @@ final class LibraryControllerTests: XCTestCase {
     XCTAssertTrue(failure.error is LibraryLocationError)
   }
 
+  func testFreshInstallAdoptsDiscoveredCloudLibraryAndPersistsAccount() async throws {
+    let cloudURL = URL(fileURLWithPath: "/cloud/Documents/dogeared.libnotes")
+    let identity = Data([4, 2])
+    let store = InMemoryLibrarySelectionStore(selection: nil)
+    let setup = TestLibrarySetupCoordinator()
+    let document = try FakeLibraryDocument(fileURL: cloudURL)
+    var discoveryCount = 0
+    let controller = makeLaunchController(
+      selectionStore: store,
+      discoveryService: LibraryDiscoveryService(
+        fileExists: { _ in false },
+        discoverCloud: { requestedURL, _ in
+          discoveryCount += 1
+          XCTAssertEqual(requestedURL, cloudURL)
+          return LibraryCloudDiscovery(canonicalURL: requestedURL, duplicateURLs: [])
+        },
+        currentICloudIdentityTokenData: { identity },
+        legacyCandidateURLs: { [] }
+      ),
+      setupCoordinator: setup,
+      documentOpener: { _, _ in document }
+    )
+
+    let session = try await controller.openSelectedLibrary()
+
+    XCTAssertEqual(session.location, .iCloud)
+    XCTAssertEqual(session.fileURL, cloudURL)
+    XCTAssertEqual(discoveryCount, 1)
+    XCTAssertEqual(
+      store.selection,
+      LibrarySelection(location: .iCloud, isSetupComplete: true, iCloudIdentityTokenData: identity)
+    )
+    XCTAssertEqual(setup.initializeCount, 0)
+  }
+
+  func testLegacyCandidateInspectionUsesAPrivateSnapshot() throws {
+    let directoryURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("Legacy Candidate \(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directoryURL) }
+    let sourceURL = directoryURL.appendingPathComponent("Old Library.libnotes")
+    do {
+      let database = try NoteDatabase(fileURL: sourceURL, authorDescription: "candidate")
+      _ = try database.createNote(.simpleTest)
+    }
+    let sourceBytes = try Data(contentsOf: sourceURL)
+    let service = testDiscoveryService()
+
+    let candidates = service.candidates(from: [sourceURL, sourceURL])
+
+    XCTAssertEqual(candidates.count, 1)
+    XCTAssertEqual(candidates.first?.summary.activeNoteCount, 1)
+    XCTAssertEqual(try Data(contentsOf: sourceURL), sourceBytes)
+  }
+
+  func testMetadataBeforeContentShowsDownloadStateBeforeOpening() async throws {
+    let cloudURL = URL(fileURLWithPath: "/cloud/Documents/dogeared.libnotes")
+    let downloadStarted = expectation(description: "download started")
+    let gate = CloudDiscoveryGate(onWait: downloadStarted.fulfill)
+    let document = try FakeLibraryDocument(fileURL: cloudURL)
+    var didOpen = false
+    let controller = makeLaunchController(
+      selectionStore: InMemoryLibrarySelectionStore(selection: nil),
+      discoveryService: LibraryDiscoveryService(
+        fileExists: { _ in false },
+        discoverCloud: { url, onDownload in
+          onDownload()
+          return try await gate.wait(canonicalURL: url)
+        },
+        currentICloudIdentityTokenData: { Data([1]) },
+        legacyCandidateURLs: { [] }
+      ),
+      setupCoordinator: TestLibrarySetupCoordinator(),
+      documentOpener: { _, _ in
+        didOpen = true
+        return document
+      }
+    )
+
+    let open = Task { @MainActor in try await controller.openSelectedLibrary() }
+    await fulfillment(of: [downloadStarted])
+    guard case .downloadingCloud = controller.state else {
+      return XCTFail("Expected a visible download state")
+    }
+    XCTAssertFalse(didOpen)
+
+    gate.resume()
+    _ = try await open.value
+    XCTAssertTrue(didOpen)
+  }
+
+  func testMetadataTimeoutDoesNotCreateOrPersistALibrary() async {
+    let store = InMemoryLibrarySelectionStore(selection: nil)
+    let setup = TestLibrarySetupCoordinator()
+    var didOpen = false
+    let controller = makeLaunchController(
+      selectionStore: store,
+      discoveryService: LibraryDiscoveryService(
+        fileExists: { _ in false },
+        discoverCloud: { _, _ in throw LibraryDiscoveryError.metadataQueryTimedOut },
+        currentICloudIdentityTokenData: { Data([1]) },
+        legacyCandidateURLs: { [] }
+      ),
+      setupCoordinator: setup,
+      documentOpener: { _, _ in
+        didOpen = true
+        throw TestError.couldNotOpenDatabase
+      }
+    )
+
+    do {
+      _ = try await controller.openSelectedLibrary()
+      XCTFail("Expected discovery to time out")
+    } catch LibraryDiscoveryError.metadataQueryTimedOut {
+      // Expected.
+    } catch {
+      XCTFail("Unexpected error: \(error)")
+    }
+
+    XCTAssertNil(store.selection)
+    XCTAssertEqual(setup.initializeCount, 0)
+    XCTAssertFalse(didOpen)
+    guard case .recoveryRequired = controller.state else {
+      return XCTFail("An indeterminate cloud result must be recoverable, not empty setup")
+    }
+  }
+
+  func testMissingSelectedLibraryDoesNotCreateAReplacement() async {
+    let selection = LibrarySelection(location: .local, isSetupComplete: true)
+    let store = InMemoryLibrarySelectionStore(selection: selection)
+    let setup = TestLibrarySetupCoordinator()
+    var didOpen = false
+    let controller = makeLaunchController(
+      selectionStore: store,
+      discoveryService: LibraryDiscoveryService(
+        fileExists: { _ in false },
+        discoverCloud: { _, _ in LibraryCloudDiscovery(canonicalURL: nil, duplicateURLs: []) },
+        currentICloudIdentityTokenData: { nil },
+        legacyCandidateURLs: { [] }
+      ),
+      setupCoordinator: setup,
+      documentOpener: { _, _ in
+        didOpen = true
+        throw TestError.couldNotOpenDatabase
+      }
+    )
+
+    do {
+      _ = try await controller.openSelectedLibrary()
+      XCTFail("Expected the selected library to be missing")
+    } catch LibraryControllerError.selectedLibraryMissing {
+      // Expected.
+    } catch {
+      XCTFail("Unexpected error: \(error)")
+    }
+
+    XCTAssertEqual(store.selection, selection)
+    XCTAssertEqual(setup.initializeCount, 0)
+    XCTAssertFalse(didOpen)
+  }
+
+  func testChangedICloudAccountDoesNotDiscoverOrOpenOldLibrary() async {
+    let selection = LibrarySelection(
+      location: .iCloud,
+      isSetupComplete: true,
+      iCloudIdentityTokenData: Data([1])
+    )
+    var didDiscover = false
+    var didOpen = false
+    let controller = makeLaunchController(
+      selectionStore: InMemoryLibrarySelectionStore(selection: selection),
+      discoveryService: LibraryDiscoveryService(
+        fileExists: { _ in false },
+        discoverCloud: { _, _ in
+          didDiscover = true
+          return LibraryCloudDiscovery(canonicalURL: nil, duplicateURLs: [])
+        },
+        currentICloudIdentityTokenData: { Data([2]) },
+        legacyCandidateURLs: { [] }
+      ),
+      setupCoordinator: TestLibrarySetupCoordinator(),
+      documentOpener: { _, _ in
+        didOpen = true
+        throw TestError.couldNotOpenDatabase
+      }
+    )
+
+    do {
+      _ = try await controller.openSelectedLibrary()
+      XCTFail("Expected account isolation to stop the open")
+    } catch LibraryDiscoveryError.iCloudAccountChanged {
+      // Expected.
+    } catch {
+      XCTFail("Unexpected error: \(error)")
+    }
+
+    XCTAssertFalse(didDiscover)
+    XCTAssertFalse(didOpen)
+  }
+
+  func testInterruptedSetupResumesBeforeCloudDiscovery() async throws {
+    let destinationURL = URL(fileURLWithPath: "/local/Library/dogeared.libnotes")
+    let operation = LibrarySetupOperation(
+      id: UUID(),
+      location: .local,
+      destinationURL: destinationURL,
+      stagingDirectoryURL: URL(fileURLWithPath: "/recovery/setup"),
+      stagedSourceURL: URL(fileURLWithPath: "/recovery/setup/source.libnotes"),
+      phase: .published
+    )
+    let store = InMemoryLibrarySelectionStore(selection: nil)
+    let setup = TestLibrarySetupCoordinator(pending: operation)
+    let document = try FakeLibraryDocument(fileURL: destinationURL)
+    var didDiscover = false
+    let controller = makeLaunchController(
+      selectionStore: store,
+      discoveryService: LibraryDiscoveryService(
+        fileExists: { _ in false },
+        discoverCloud: { _, _ in
+          didDiscover = true
+          return LibraryCloudDiscovery(canonicalURL: nil, duplicateURLs: [])
+        },
+        currentICloudIdentityTokenData: { nil },
+        legacyCandidateURLs: { [] }
+      ),
+      setupCoordinator: setup,
+      documentOpener: { _, _ in document }
+    )
+
+    let session = try await controller.openSelectedLibrary()
+
+    XCTAssertEqual(session.location, .local)
+    XCTAssertEqual(setup.resumeCount, 1)
+    XCTAssertEqual(setup.completedOperationID, operation.id)
+    XCTAssertFalse(didDiscover)
+    XCTAssertEqual(store.selection, LibrarySelection(location: .local, isSetupComplete: true))
+  }
+
+  func testConcurrentInitializationRequestsShareOneSetupOperation() async throws {
+    let sourceURL = URL(fileURLWithPath: "/imports/legacy.libnotes")
+    let destinationURL = URL(fileURLWithPath: "/local/Library/dogeared.libnotes")
+    let initializeStarted = expectation(description: "initialization started")
+    let gate = SetupOperationGate(
+      operation: LibrarySetupOperation(
+        id: UUID(),
+        location: .local,
+        destinationURL: destinationURL,
+        stagingDirectoryURL: URL(fileURLWithPath: "/recovery/setup"),
+        stagedSourceURL: URL(fileURLWithPath: "/recovery/setup/source.libnotes"),
+        phase: .verified
+      ),
+      onWait: initializeStarted.fulfill
+    )
+    let setup = TestLibrarySetupCoordinator(initializeGate: gate)
+    let document = try FakeLibraryDocument(fileURL: destinationURL)
+    let controller = makeLaunchController(
+      selectionStore: InMemoryLibrarySelectionStore(selection: nil),
+      discoveryService: testDiscoveryService(),
+      setupCoordinator: setup,
+      documentOpener: { _, _ in document }
+    )
+
+    let first = Task { @MainActor in try await controller.initializeLibrary(from: [sourceURL], at: .local) }
+    await fulfillment(of: [initializeStarted])
+    let second = Task { @MainActor in try await controller.initializeLibrary(from: [sourceURL], at: .local) }
+    await Task.yield()
+    XCTAssertEqual(setup.initializeCount, 1)
+
+    gate.resume()
+    let firstSession = try await first.value
+    let secondSession = try await second.value
+    XCTAssertEqual(firstSession.generation, secondSession.generation)
+    XCTAssertEqual(setup.initializeCount, 1)
+  }
+
+  private func makeLaunchController(
+    selectionStore: InMemoryLibrarySelectionStore,
+    discoveryService: LibraryDiscoveryService,
+    setupCoordinator: TestLibrarySetupCoordinator,
+    documentOpener: @escaping LibraryController.DocumentOpener
+  ) -> LibraryController {
+    LibraryController(
+      selectionStore: selectionStore,
+      locationResolver: LibraryLocationResolver(
+        applicationSupportDirectory: { URL(fileURLWithPath: "/local") },
+        ubiquityContainerURL: { _ in URL(fileURLWithPath: "/cloud") }
+      ),
+      discoveryService: discoveryService,
+      setupCoordinator: setupCoordinator,
+      candidateHistoryStore: TestCandidateHistoryStore(),
+      authorDescription: "test",
+      starterLibraryURL: { URL(fileURLWithPath: "/bundle/library.libnotes") },
+      documentOpener: documentOpener
+    )
+  }
+
+  private func testDiscoveryService() -> LibraryDiscoveryService {
+    LibraryDiscoveryService(
+      fileExists: { _ in true },
+      discoverCloud: { url, _ in LibraryCloudDiscovery(canonicalURL: url, duplicateURLs: []) },
+      currentICloudIdentityTokenData: { Data([1]) },
+      legacyCandidateURLs: { [] }
+    )
+  }
+
   private func makeController(
     url: URL,
     documentOpener: @escaping LibraryController.DocumentOpener
@@ -318,5 +623,112 @@ private final class DocumentOpenGate {
 
   func resume(at index: Int, returning document: any LibraryDocument) {
     continuations[index].resume(returning: document)
+  }
+}
+
+@MainActor
+private final class TestCandidateHistoryStore: LibraryCandidateHistoryStoring {
+  private var identifiers = Set<String>()
+
+  func contains(_ identifier: String) -> Bool { identifiers.contains(identifier) }
+
+  func markHandled(_ identifier: String) { identifiers.insert(identifier) }
+}
+
+@MainActor
+private final class TestLibrarySetupCoordinator: LibrarySetupCoordinating {
+  init(
+    pending: LibrarySetupOperation? = nil,
+    initializeGate: SetupOperationGate? = nil
+  ) {
+    self.pending = pending
+    self.initializeGate = initializeGate
+  }
+
+  private var pending: LibrarySetupOperation?
+  private let initializeGate: SetupOperationGate?
+  private(set) var initializeCount = 0
+  private(set) var resumeCount = 0
+  private(set) var completedOperationID: UUID?
+
+  func pendingOperation() throws -> LibrarySetupOperation? { pending }
+
+  func initialize(
+    from sourceURL: URL,
+    at destinationURL: URL,
+    location: LibraryStorageLocation
+  ) async throws -> LibrarySetupOperation {
+    initializeCount += 1
+    if let initializeGate {
+      return try await initializeGate.wait()
+    }
+    return LibrarySetupOperation(
+      id: UUID(),
+      location: location,
+      destinationURL: destinationURL,
+      stagingDirectoryURL: URL(fileURLWithPath: "/recovery/setup"),
+      stagedSourceURL: sourceURL,
+      phase: .verified
+    )
+  }
+
+  func resume(_ operation: LibrarySetupOperation) async throws -> LibrarySetupOperation {
+    resumeCount += 1
+    var resumed = operation
+    resumed.phase = .verified
+    return resumed
+  }
+
+  func complete(_ operation: LibrarySetupOperation) {
+    completedOperationID = operation.id
+    pending = nil
+  }
+}
+
+@MainActor
+private final class CloudDiscoveryGate {
+  private let onWait: () -> Void
+  private var continuation: CheckedContinuation<LibraryCloudDiscovery, any Error>?
+  private var canonicalURL: URL?
+
+  init(onWait: @escaping () -> Void) {
+    self.onWait = onWait
+  }
+
+  func wait(canonicalURL: URL) async throws -> LibraryCloudDiscovery {
+    self.canonicalURL = canonicalURL
+    onWait()
+    return try await withCheckedThrowingContinuation { continuation in
+      self.continuation = continuation
+    }
+  }
+
+  func resume() {
+    continuation?.resume(returning: LibraryCloudDiscovery(canonicalURL: canonicalURL, duplicateURLs: []))
+    continuation = nil
+  }
+}
+
+@MainActor
+private final class SetupOperationGate {
+  private let operation: LibrarySetupOperation
+  private let onWait: () -> Void
+  private var continuation: CheckedContinuation<LibrarySetupOperation, any Error>?
+
+  init(operation: LibrarySetupOperation, onWait: @escaping () -> Void) {
+    self.operation = operation
+    self.onWait = onWait
+  }
+
+  func wait() async throws -> LibrarySetupOperation {
+    onWait()
+    return try await withCheckedThrowingContinuation { continuation in
+      self.continuation = continuation
+    }
+  }
+
+  func resume() {
+    continuation?.resume(returning: operation)
+    continuation = nil
   }
 }

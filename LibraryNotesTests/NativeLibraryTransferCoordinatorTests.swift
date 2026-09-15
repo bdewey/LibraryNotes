@@ -187,6 +187,105 @@ final class NativeLibraryTransferCoordinatorTests: XCTestCase {
     let didClose = await document.close()
     XCTAssertTrue(didClose)
   }
+
+  func testSetupMergesWhenDestinationAppearsBeforePublicationAndPreservesSource() async throws {
+    let directory = try TestDirectory(name: "Setup Destination Race")
+    addTeardownBlock { directory.remove() }
+    let sourceURL = directory.url.appendingPathComponent("Legacy Library.libnotes")
+    let destinationURL = directory.url.appendingPathComponent("Library/dogeared.libnotes")
+    try FileManager.default.createDirectory(at: destinationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let sourceID: Note.Identifier
+    let destinationID: Note.Identifier
+    do {
+      let source = try NoteDatabase(fileURL: sourceURL, authorDescription: "source")
+      sourceID = try source.createNote(.simpleTest)
+      let destination = try NoteDatabase(fileURL: destinationURL, authorDescription: "destination")
+      destinationID = try destination.createNote(.withChallenges)
+    }
+    let sourceBytes = try Data(contentsOf: sourceURL)
+    let store = InMemorySetupOperationStore()
+    var openCount = 0
+    let coordinator = LibrarySetupCoordinator(
+      operationStore: store,
+      recoveryRootURL: directory.url.appendingPathComponent("Recovery"),
+      authorDescription: "setup",
+      documentOpener: { url, author in
+        openCount += 1
+        return try DirectLibraryDocument(fileURL: url, authorDescription: author)
+      },
+      publishIfAbsent: { _, _ in false }
+    )
+
+    let operation = try await coordinator.initialize(
+      from: sourceURL,
+      at: destinationURL,
+      location: .local
+    )
+
+    XCTAssertEqual(operation.phase, .verified)
+    XCTAssertEqual(openCount, 3)
+    XCTAssertEqual(try Data(contentsOf: sourceURL), sourceBytes)
+    let reopened = try NoteDatabase(fileURL: destinationURL, authorDescription: "verification")
+    XCTAssertEqual(try reopened.note(noteIdentifier: sourceID), .simpleTest)
+    XCTAssertEqual(try reopened.note(noteIdentifier: destinationID), .withChallenges)
+    XCTAssertEqual(store.operation, operation)
+
+    coordinator.complete(operation)
+    XCTAssertNil(store.operation)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: operation.stagingDirectoryURL.path))
+  }
+
+  func testInterruptedSetupRetainsStagingAndCanResume() async throws {
+    let directory = try TestDirectory(name: "Interrupted Setup")
+    addTeardownBlock { directory.remove() }
+    let sourceURL = directory.url.appendingPathComponent("Starter.libnotes")
+    let destinationURL = directory.url.appendingPathComponent("Library/dogeared.libnotes")
+    do {
+      let source = try NoteDatabase(fileURL: sourceURL, authorDescription: "source")
+      _ = try source.createNote(.simpleTest)
+    }
+    let store = InMemorySetupOperationStore()
+    let interrupted = LibrarySetupCoordinator(
+      operationStore: store,
+      recoveryRootURL: directory.url.appendingPathComponent("Recovery"),
+      authorDescription: "setup",
+      documentOpener: { url, author in
+        try DirectLibraryDocument(fileURL: url, authorDescription: author)
+      },
+      publishIfAbsent: { _, _ in throw TestError.couldNotOpenDatabase }
+    )
+
+    do {
+      _ = try await interrupted.initialize(from: sourceURL, at: destinationURL, location: .local)
+      XCTFail("Expected publication to be interrupted")
+    } catch TestError.couldNotOpenDatabase {
+      // Expected.
+    }
+    let pending = try XCTUnwrap(store.operation)
+    XCTAssertEqual(pending.phase, .staged)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: pending.stagedSourceURL.path))
+
+    let resumed = LibrarySetupCoordinator(
+      operationStore: store,
+      recoveryRootURL: directory.url.appendingPathComponent("Recovery"),
+      authorDescription: "setup",
+      documentOpener: { url, author in
+        try DirectLibraryDocument(fileURL: url, authorDescription: author)
+      },
+      publishIfAbsent: { stagedURL, destinationURL in
+        try FileManager.default.createDirectory(
+          at: destinationURL.deletingLastPathComponent(),
+          withIntermediateDirectories: true
+        )
+        try FileManager.default.copyItem(at: stagedURL, to: destinationURL)
+        return true
+      }
+    )
+    let completed = try await resumed.resume(pending)
+
+    XCTAssertEqual(completed.phase, .verified)
+    XCTAssertNoThrow(try NoteDatabaseSnapshotValidator.validate(url: destinationURL))
+  }
 }
 
 private struct TestDirectory {
@@ -201,4 +300,28 @@ private struct TestDirectory {
   func remove() {
     try? FileManager.default.removeItem(at: url)
   }
+}
+
+@MainActor
+private final class InMemorySetupOperationStore: LibrarySetupOperationStoring {
+  var operation: LibrarySetupOperation?
+
+  func load() throws -> LibrarySetupOperation? { operation }
+
+  func save(_ operation: LibrarySetupOperation) throws { self.operation = operation }
+
+  func clear() { operation = nil }
+}
+
+@MainActor
+private final class DirectLibraryDocument: LibraryDocument {
+  let database: NoteDatabase
+  let fileURL: URL
+
+  init(fileURL: URL, authorDescription: String) throws {
+    self.fileURL = fileURL
+    self.database = try NoteDatabase(fileURL: fileURL, authorDescription: authorDescription)
+  }
+
+  func close() async -> Bool { true }
 }
