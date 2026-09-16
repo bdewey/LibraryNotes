@@ -521,7 +521,7 @@ final class DocumentListViewController: UIViewController {
   @objc func performReview() {
     guard let studySession, !studySession.isEmpty else { return }
     #if targetEnvironment(macCatalyst)
-      UIApplication.shared.activateStudySessionScene(databaseURL: database.fileURL, studyTarget: .focusStructure(focusedStructure))
+      UIApplication.shared.activateStudySessionScene(studyTarget: .focusStructure(focusedStructure))
     #else
       presentStudySessionViewController(for: studySession)
     #endif
@@ -534,7 +534,6 @@ extension DocumentListViewController {
   /// A menu that shows all of the available actions.
   private var actionsMenu: UIMenu {
     UIMenu(title: "", options: .displayInline, children: [
-      openCommand,
       reviewAction,
       quotesAction,
       makePreferredLibraryAction,
@@ -544,10 +543,6 @@ extension DocumentListViewController {
       advanceTimeAction,
       Self.groupByYearReadCommand,
     ].compactMap { $0 })
-  }
-
-  private var openCommand: UICommand {
-    UICommand(title: "Open", image: UIImage(systemName: "doc"), action: #selector(AppCommands.openNewFile))
   }
 
   /// A `UIAction` for importing books from LibraryThing or Goodreads
@@ -615,7 +610,7 @@ extension DocumentListViewController {
 
   @objc func showRandomQuotes() {
     #if targetEnvironment(macCatalyst)
-      UIApplication.shared.activateRandomQuotesScene(databaseURL: database.fileURL, quoteIdentifiers: quoteIdentifiers)
+      UIApplication.shared.activateRandomQuotesScene(quoteIdentifiers: quoteIdentifiers)
     #else
       showQuotes(quotes: quoteIdentifiers, shiftFocus: true)
     #endif

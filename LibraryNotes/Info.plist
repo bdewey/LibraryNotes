@@ -71,6 +71,8 @@
 	<string>public.app-category.productivity</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoadsInWebContent</key>
@@ -93,6 +95,10 @@
 	<key>NSUserActivityTypes</key>
 	<array>
 		<string>org.brians-brain.GrailDiary.OpenNotebook</string>
+		<string>org.brians-brain.LibraryNotes.OpenLibrary</string>
+		<string>org.brians-brain.LibraryNotes.StudySession</string>
+		<string>org.brians-brain.LibraryNotes.RandomQuotes</string>
+		<string>org.brians-brain.LibraryNotes.QuoteOfTheDay</string>
 	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
@@ -142,8 +148,6 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
-	<key>UISupportsDocumentBrowser</key>
-	<true/>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>

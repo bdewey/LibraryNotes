@@ -90,7 +90,7 @@ public protocol TextEditViewControllerDelegate: AnyObject {
   /// The markdown
   public var markdown: String {
     get {
-      parsedAttributedString.rawString as String
+      parsedAttributedString.rawString.string
     }
     set {
       textView.textStorage.replaceCharacters(in: NSRange(location: 0, length: textView.textStorage.length), with: newValue)

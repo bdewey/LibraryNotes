@@ -10,7 +10,6 @@
 		D30B0245229EB88900F3B459 /* SavingTextEditViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D30B0244229EB88900F3B459 /* SavingTextEditViewController.swift */; };
 		D311774A25A4B67600E473FD /* README.md in Resources */ = {isa = PBXBuildFile; fileRef = D311774925A4B67600E473FD /* README.md */; };
 		D311778A25AA384E00E473FD /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = D311778925AA384E00E473FD /* SceneDelegate.swift */; };
-		D311787E25ACA14500E473FD /* DocumentBrowserViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D311787D25ACA14500E473FD /* DocumentBrowserViewController.swift */; };
 		D3131324269A1996004BBDBD /* StarRatingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3131323269A1996004BBDBD /* StarRatingView.swift */; };
 		D3131326269A2AD7004BBDBD /* BookView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3131325269A2AD7004BBDBD /* BookView.swift */; };
 		D31335B72B3606A100F97066 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = D31335B62B3606A100F97066 /* GRDB */; };
@@ -164,7 +163,6 @@
 		D30B0244229EB88900F3B459 /* SavingTextEditViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavingTextEditViewController.swift; sourceTree = "<group>"; };
 		D311774925A4B67600E473FD /* README.md */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
 		D311778925AA384E00E473FD /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
-		D311787D25ACA14500E473FD /* DocumentBrowserViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentBrowserViewController.swift; sourceTree = "<group>"; };
 		D3131323269A1996004BBDBD /* StarRatingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StarRatingView.swift; sourceTree = "<group>"; };
 		D3131325269A2AD7004BBDBD /* BookView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookView.swift; sourceTree = "<group>"; };
 		D31A02B72676A33D00A60525 /* ParsedAttributedString+PlainText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ParsedAttributedString+PlainText.swift"; sourceTree = "<group>"; };
@@ -450,7 +448,6 @@
 				D3FA024F26C985FE001A5A4C /* CoverImageCache.swift */,
 				D35DB41425D3748A00F558D8 /* Data+Image.swift */,
 				D32A03B423007114002D17E7 /* DateComponentsFormatter+Document.swift */,
-				D311787D25ACA14500E473FD /* DocumentBrowserViewController.swift */,
 				D3378CDA26DAABEC006750EC /* DocumentList */,
 				D326464626821C53002C42A6 /* GrailDiaryGrammar+Styles.swift */,
 				D3558D7625D9741100746600 /* ImageCache.swift */,
@@ -745,7 +742,6 @@
 				D380C98926D28CF200451943 /* BarcodeScannerViewController.swift in Sources */,
 				D3D21876253A0BEE001DD2A3 /* NotebookStructureViewController.swift in Sources */,
 				D32A03B523007114002D17E7 /* DateComponentsFormatter+Document.swift in Sources */,
-				D311787E25ACA14500E473FD /* DocumentBrowserViewController.swift in Sources */,
 				D375D33C20ED9BEC00EAB4F0 /* DocumentListViewController.swift in Sources */,
 				D3398DC72847E70E009D2C9E /* MarkdownExport.swift in Sources */,
 				D36ECC962426ED4D0028D808 /* CGVector+Extensions.swift in Sources */,

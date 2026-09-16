@@ -90,4 +90,107 @@ final class DocumentFailureRegressionTests: XCTestCase {
     XCTAssertFalse(viewController.hasPendingEdits)
     XCTAssertEqual(saveAttempts, 2)
   }
+
+  func testEditorObservesAnotherWindowUsingTheSameDatabaseInstance() async throws {
+    let database = try makeDatabase()
+    defer { try? FileManager.default.removeItem(at: database.fileURL) }
+    let identifier = try database.createNote(.simpleTest)
+    let editor = try makeEditor(identifier: identifier, database: database)
+
+    try database.updateNote(noteIdentifier: identifier) { note in
+      var note = note
+      note.updateMarkdown("# Updated in another window")
+      return note
+    }
+    await drainMainQueue()
+
+    XCTAssertEqual(editor.displayedMarkdown, "# Updated in another window")
+  }
+
+  func testDirtyEditorPreservesItsBufferAndFreshMetadata() async throws {
+    let database = try makeDatabase()
+    defer { try? FileManager.default.removeItem(at: database.fileURL) }
+    let identifier = try database.createNote(.simpleTest)
+    let editor = try makeEditor(identifier: identifier, database: database)
+    editor.replacePendingMarkdown("# Buffered locally")
+
+    try database.updateNote(noteIdentifier: identifier) { note in
+      var note = note
+      note.metadata.folder = "updated-metadata"
+      note.updateMarkdown("# Incoming text")
+      return note
+    }
+    await drainMainQueue()
+
+    XCTAssertEqual(editor.displayedMarkdown, "# Buffered locally")
+    XCTAssertTrue(editor.hasPendingEdits)
+
+    try editor.commitPendingEdits()
+    let saved = try database.note(noteIdentifier: identifier)
+    XCTAssertEqual(saved.text, "# Buffered locally")
+    XCTAssertEqual(saved.metadata.folder, "updated-metadata")
+  }
+
+  func testTwoEditorsCommitWithoutDroppingEitherPendingBuffer() throws {
+    let database = try makeDatabase()
+    defer { try? FileManager.default.removeItem(at: database.fileURL) }
+    let identifier = try database.createNote(.simpleTest)
+    let first = try makeEditor(identifier: identifier, database: database)
+    let second = try makeEditor(identifier: identifier, database: database)
+    first.replacePendingMarkdown("# First window")
+    second.replacePendingMarkdown("# Second window")
+
+    try first.commitPendingEdits()
+    XCTAssertTrue(second.hasPendingEdits)
+    XCTAssertEqual(second.displayedMarkdown, "# Second window")
+    try second.commitPendingEdits()
+
+    XCTAssertEqual(try database.note(noteIdentifier: identifier).text, "# Second window")
+  }
+
+  func testMissingRestoredNoteDoesNotCreateAnEditableReplacement() throws {
+    let database = try makeDatabase()
+    defer { try? FileManager.default.removeItem(at: database.fileURL) }
+    let missingIdentifier = UUID().uuidString
+    let editor = SavingTextEditViewController(
+      noteIdentifier: missingIdentifier,
+      note: .simpleTest,
+      database: database,
+      coverImageCache: CoverImageCache(database: database),
+      containsOnlyDefaultContent: false
+    )
+    let restorationData = try editor.userActivityData()
+
+    XCTAssertThrowsError(try SavingTextEditViewController.makeFromUserActivityData(
+      data: restorationData,
+      database: database,
+      coverImageCache: CoverImageCache(database: database)
+    )) { error in
+      XCTAssertEqual(error as? NoteDatabaseError, .noSuchNote)
+    }
+    XCTAssertEqual(database.noteCount, 0)
+  }
+
+  private func makeDatabase() throws -> NoteDatabase {
+    let url = FileManager.default.temporaryDirectory
+      .appendingPathComponent(UUID().uuidString)
+      .appendingPathExtension("libnotes")
+    return try NoteDatabase(fileURL: url, authorDescription: "editor observation test")
+  }
+
+  private func makeEditor(identifier: Note.Identifier, database: NoteDatabase) throws -> SavingTextEditViewController {
+    try SavingTextEditViewController(
+      noteIdentifier: identifier,
+      note: database.note(noteIdentifier: identifier),
+      database: database,
+      coverImageCache: CoverImageCache(database: database),
+      containsOnlyDefaultContent: false
+    )
+  }
+
+  private func drainMainQueue() async {
+    await withCheckedContinuation { continuation in
+      DispatchQueue.main.async { continuation.resume() }
+    }
+  }
 }

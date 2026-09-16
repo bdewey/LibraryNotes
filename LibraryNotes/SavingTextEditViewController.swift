@@ -66,6 +66,7 @@ final class SavingTextEditViewController: UIViewController, TextEditViewControll
     autoFirstResponder: Bool = false,
     saveNoteOperation: ((Note) throws -> Void)? = nil
   ) {
+    let savedNoteIdentifier = noteIdentifier
     self.noteIdentifier = noteIdentifier
     self.note = note
     self.noteStorage = database
@@ -74,7 +75,7 @@ final class SavingTextEditViewController: UIViewController, TextEditViewControll
     self.autoFirstResponder = autoFirstResponder
     self.imageStorage = NoteScopedImageStorage(identifier: noteIdentifier, database: database)
     self.saveNoteOperation = saveNoteOperation ?? { note in
-      try database.updateNote(noteIdentifier: noteIdentifier, updateBlock: { oldNote in
+      try database.updateNote(noteIdentifier: savedNoteIdentifier, updateBlock: { oldNote in
         var mergedNote = note
         mergedNote.copyContentKeysForMatchingContent(from: oldNote)
         mergedNote.metadata.folder = note.metadata.folder
@@ -85,20 +86,16 @@ final class SavingTextEditViewController: UIViewController, TextEditViewControll
     self.textEditViewController = Self.makeTextEditViewController(imageStorage: imageStorage, note: note, initialSelectedRange: initialSelectedRange, autoFirstResponder: autoFirstResponder)
     super.init(nibName: nil, bundle: nil)
     textEditViewController.delegate = self
-    self.noteTextVersionCancellable = database.readPublisher(noteIdentifier: noteIdentifier, key: .noteText)
-      .sink(receiveCompletion: { _ in
-        Logger.textSaving.info("No longer getting updates for \(noteIdentifier)")
-      }, receiveValue: { [weak self] versions in
-        self?.updateVersionIfNeeded(versions)
-      })
+    let observedNoteIdentifier = noteIdentifier
+    self.noteVersionCancellable = database.updatedValuesPublisher
+      .filter { scopedKey, _ in scopedKey.scope == observedNoteIdentifier }
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _, _ in
+        self?.reloadNoteIfPossible()
+      }
     if #available(iOS 16.0, *) {
       self.navigationItem.style = .editor
       let metadata = LPLinkMetadata()
-      var urlComponents = URLComponents(url: database.fileURL, resolvingAgainstBaseURL: false)!
-      urlComponents.queryItems = [.init(name: "id", value: noteIdentifier)]
-      let noteURL = urlComponents.url!
-      metadata.originalURL = noteURL
-      metadata.url = noteURL
       if let coverImage {
         metadata.imageProvider = NSItemProvider(object: coverImage)
       }
@@ -166,24 +163,60 @@ final class SavingTextEditViewController: UIViewController, TextEditViewControll
   var hasPendingEdits: Bool { hasUnsavedChanges }
   private var autosaveTimer: Timer?
 
-  private var noteTextVersionCancellable: AnyCancellable?
-  private func updateVersionIfNeeded(_ versions: [NoteDatabaseKey: [Version]]) {
+  var displayedMarkdown: String { textEditViewController.parsedAttributedString.rawString.string }
+
+  func replacePendingMarkdown(_ markdown: String) {
+    textEditViewController.markdown = markdown
+    markPendingEdits()
+  }
+
+  private var noteVersionCancellable: AnyCancellable?
+
+  private func reloadNoteIfPossible() {
+    let identifier = noteIdentifier
     guard !hasUnsavedChanges else {
       Logger.textSaving.info("Preserving pending edits while a database update is available")
       return
     }
-    guard
-      let versionArray = versions[.noteText],
-      let winningVersion = versionArray.max(by: { $0.timestamp < $1.timestamp }),
-      winningVersion.authorID != noteStorage.instanceID
-    else {
-      return
+    do {
+      try applyDatabaseNote(noteStorage.note(noteIdentifier: identifier))
+    } catch NoteDatabaseError.noSuchNote {
+      Logger.textSaving.warning("The displayed note \(identifier) is no longer in the active library")
+    } catch {
+      Logger.textSaving.error("Could not refresh note \(identifier): \(error)")
     }
-    if versionArray.count > 1 {
-      Logger.textSaving.info("Picked winner \(winningVersion.authorID.uuidString) from \(versionArray.map { ($0.authorID, $0.timestamp) })")
+  }
+
+  private func applyDatabaseNote(_ updatedNote: Note) {
+    note = updatedNote
+    let updatedMarkdown = updatedNote.text ?? ""
+    if textEditViewController.parsedAttributedString.rawString.string != updatedMarkdown {
+      textEditViewController.markdown = updatedMarkdown
     }
-    textEditViewController.markdown = winningVersion.value.text ?? ""
+    setTitleMarkdown(updatedNote.metadata.preferredTitle)
+    updateBookHeader(for: updatedNote)
+    coverImageCache.invalidate()
     hasUnsavedChanges = false
+  }
+
+  private func updateBookHeader(for updatedNote: Note) {
+    guard isViewLoaded else { return }
+    if let book = updatedNote.metadata.book {
+      if let bookHeaderView {
+        bookHeaderView.update(book: book)
+      } else {
+        let bookHeader = BookHeader(
+          book: book,
+          coverImage: coverImageCache.coverImage(bookID: noteIdentifier, maxSize: 250)
+        )
+        bookHeader.delegate = self
+        bookHeaderView = bookHeader
+        textEditViewController.extendedNavigationHeaderView = bookHeader
+      }
+    } else {
+      bookHeaderView = nil
+      textEditViewController.extendedNavigationHeaderView = nil
+    }
   }
 
   /// The identifier for the displayed note; nil if the note is not yet saved to the database.
@@ -370,7 +403,7 @@ final class SavingTextEditViewController: UIViewController, TextEditViewControll
   @MainActor
   private func tryUpdateNote() {
     do {
-      try saveNote()
+      try forceSave()
     } catch {
       Logger.textSaving.error("SavingTextEditViewController: Unexpected error saving page: \(error)")
       let alert = UIAlertController(title: "Oops", message: "There was an error saving this note: \(error)", preferredStyle: .alert)
@@ -387,7 +420,7 @@ final class SavingTextEditViewController: UIViewController, TextEditViewControll
     guard hasUnsavedChanges else {
       return
     }
-    note.updateMarkdown(textEditViewController.parsedAttributedString.rawString)
+    note = try noteForSavingCurrentText()
     try saveNote()
     hasUnsavedChanges = false
   }
@@ -407,9 +440,20 @@ final class SavingTextEditViewController: UIViewController, TextEditViewControll
 
   /// Saves the current contents to the database, whether or not hasUnsavedChanges is true.
   private func forceSave() throws {
-    note.updateMarkdown(textEditViewController.parsedAttributedString.rawString)
+    note = try noteForSavingCurrentText()
     try saveNote()
     hasUnsavedChanges = false
+  }
+
+  private func noteForSavingCurrentText() throws -> Note {
+    var refreshedNote: Note
+    do {
+      refreshedNote = try noteStorage.note(noteIdentifier: noteIdentifier)
+    } catch NoteDatabaseError.noSuchNote {
+      refreshedNote = note
+    }
+    refreshedNote.updateMarkdown(textEditViewController.parsedAttributedString.rawString.string)
+    return refreshedNote
   }
 
   /// Inserts an image at the current insertion point.
@@ -501,14 +545,7 @@ extension SavingTextEditViewController: NotebookSecondaryViewController {
 
   static func makeFromUserActivityData(data: Data, database: NoteDatabase, coverImageCache: CoverImageCache) throws -> SavingTextEditViewController {
     let restorationState = try JSONDecoder().decode(RestorationState.self, from: data)
-    let note: Note
-    do {
-      note = try database.note(noteIdentifier: restorationState.noteIdentifier)
-    } catch {
-      Logger.textSaving.warning("Could not load note \(restorationState.noteIdentifier) when recovering user activity. Assuming note wasn't saved.")
-      let (text, _) = Note.makeBlankNoteText()
-      note = Note(markdown: text)
-    }
+    let note = try database.note(noteIdentifier: restorationState.noteIdentifier)
 
     return SavingTextEditViewController(
       noteIdentifier: restorationState.noteIdentifier,

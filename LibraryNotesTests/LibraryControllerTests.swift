@@ -629,6 +629,81 @@ final class LibraryControllerTests: XCTestCase {
     XCTAssertEqual(setup.initializeCount, 1)
   }
 
+  func testPendingSceneRouteIsDeliveredOnlyOnce() {
+    let queue = LibrarySceneRouteQueue()
+    queue.enqueue(.notebook(restorationActivity: nil, selection: nil))
+
+    XCTAssertNotNil(queue.consume())
+    XCTAssertNil(queue.consume())
+    XCTAssertEqual(queue.deliveryCount, 1)
+  }
+
+  func testNewSceneActivitiesDoNotEmbedALibraryBookmark() throws {
+    let study = NSUserActivity.studySession(studyTarget: .note("note-id"))
+    let quotes = try NSUserActivity.showRandomQuotes(quoteIdentifiers: [])
+
+    XCTAssertNil(study.legacyLibraryURL)
+    XCTAssertNil(quotes.legacyLibraryURL)
+    XCTAssertNotNil(study.librarySceneRouteRequest)
+    XCTAssertNotNil(quotes.librarySceneRouteRequest)
+  }
+
+  func testLegacySceneActivityRemainsANotebookRoute() throws {
+    let legacyActivity = NSUserActivity(activityType: LibraryNotesActivityType.legacyOpenNotebook.rawValue)
+
+    let request = try XCTUnwrap(legacyActivity.librarySceneRouteRequest)
+    guard case .notebook = request.route else {
+      return XCTFail("Expected the legacy activity to restore the notebook")
+    }
+  }
+
+  func testWidgetLinkWithoutCachedQuoteFallsBackToTheActiveLibrary() throws {
+    let directoryURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("Missing Widget Cache \(UUID().uuidString)", isDirectory: true)
+    let store = QuoteWidgetStore(containerURL: directoryURL)
+    let deepLink = try QuoteWidgetDeepLink(noteId: "missing-note", quoteKey: "missing-quote")
+
+    let activity = try NSUserActivity.quoteOfTheDay(url: deepLink.url, store: store)
+    let request = try XCTUnwrap(activity.librarySceneRouteRequest)
+
+    XCTAssertNil(request.legacyLibraryURL)
+    guard case .notebook(_, let selection) = request.route else {
+      return XCTFail("Expected a widget cache miss to open the active notebook")
+    }
+    XCTAssertNil(selection)
+  }
+
+  func testNotebookQuoteAndStudyRoutesUseTheControllerSessionDatabase() throws {
+    let url = URL(fileURLWithPath: "/tmp/scene-routes.libnotes")
+    let document = try FakeLibraryDocument(fileURL: url)
+    let session = LibrarySession(
+      database: document.database,
+      fileURL: url,
+      location: .local,
+      generation: UUID(),
+      recoveryCandidates: []
+    )
+    let sceneDelegate = SceneDelegate()
+
+    let notebook = try XCTUnwrap(sceneDelegate.makeReadyViewController(
+      session: session,
+      route: .notebook(restorationActivity: nil, selection: nil)
+    ) as? NotebookViewController)
+    let quoteNavigation = try XCTUnwrap(sceneDelegate.makeReadyViewController(
+      session: session,
+      route: .randomQuotes([])
+    ) as? UINavigationController)
+    let quotes = try XCTUnwrap(quoteNavigation.viewControllers.first as? QuotesViewController)
+    let study = try XCTUnwrap(sceneDelegate.makeReadyViewController(
+      session: session,
+      route: .study(.note("note-id"))
+    ) as? LibraryStudyRouteViewController)
+
+    XCTAssertTrue(notebook.database === document.database)
+    XCTAssertTrue(quotes.database === document.database)
+    XCTAssertTrue(study.database === document.database)
+  }
+
   private func makeLaunchController(
     selectionStore: InMemoryLibrarySelectionStore,
     discoveryService: LibraryDiscoveryService,

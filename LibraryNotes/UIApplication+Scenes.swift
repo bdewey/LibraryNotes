@@ -24,22 +24,14 @@ extension UIApplication {
   ///   - type: The type of root view controller to look for.
   ///   - predicate: A closure that takes a `ViewController` as its argument and returns a Boolean indicating if the view controller is a match.
   /// - Returns: The matching view controller, if found; otherwise nil.
-  func firstConnectedWindowSceneWithRootViewController<ViewController: UIViewController>(
+  func firstConnectedWindowSceneContaining<ViewController: UIViewController>(
     type: ViewController.Type,
     predicate: (ViewController) -> Bool
   ) -> UIWindowScene? {
     firstConnectedWindowScene { windowScene in
-      if let rootViewController = windowScene.keyWindow?.rootViewController as? ViewController {
-        return predicate(rootViewController)
+      windowScene.windows.contains { window in
+        window.rootViewController?.firstDescendant(ofType: type, matching: predicate) != nil
       }
-      if
-        let navigationController = windowScene.keyWindow?.rootViewController as? UINavigationController,
-        !navigationController.viewControllers.isEmpty,
-        let rootViewController = navigationController.viewControllers[0] as? ViewController
-      {
-        return predicate(rootViewController)
-      }
-      return false
     }
   }
 
@@ -48,19 +40,20 @@ extension UIApplication {
   /// If there is currently a study session scene for this database, that scene will be activated without modification. Otherwise, this function will request the creation of a new
   /// scene to study the specified target.
   /// - Parameters:
-  ///   - databaseURL: The database URL we are studying.
   ///   - studyTarget: The content to study.
-  func activateStudySessionScene(databaseURL: URL, studyTarget: NSUserActivity.StudyTarget) {
+  func activateStudySessionScene(studyTarget: NSUserActivity.StudyTarget) {
     let options = UIScene.ActivationRequestOptions()
     #if targetEnvironment(macCatalyst)
       options.collectionJoinBehavior = .disallowed
     #endif
-    if let existingScene = firstConnectedWindowSceneWithRootViewController(type: StudyViewController.self, predicate: { studyViewController in
-      studyViewController.database.fileURL == databaseURL
-    }) {
+    if let existingScene = firstConnectedWindowSceneContaining(type: StudyViewController.self, predicate: { _ in true }) {
       requestSceneSessionActivation(existingScene.session, userActivity: nil, options: options)
-    } else if let activity = try? NSUserActivity.studySession(databaseURL: databaseURL, studyTarget: studyTarget) {
-      UIApplication.shared.requestSceneSessionActivation(nil, userActivity: activity, options: options)
+    } else {
+      UIApplication.shared.requestSceneSessionActivation(
+        nil,
+        userActivity: .studySession(studyTarget: studyTarget),
+        options: options
+      )
     }
   }
 
@@ -68,19 +61,38 @@ extension UIApplication {
   ///
   /// If there is currently a Random Quotes scene for this database, that scene will be activated without modification.
   /// - Parameters:
-  ///   - databaseURL: The database URL to extract random quotes from.
   ///   - quoteIdentifiers: The eligible quote identifiers.
-  func activateRandomQuotesScene(databaseURL: URL, quoteIdentifiers: [ContentIdentifier]) {
+  func activateRandomQuotesScene(quoteIdentifiers: [ContentIdentifier]) {
     let options = UIScene.ActivationRequestOptions()
     #if targetEnvironment(macCatalyst)
       options.collectionJoinBehavior = .disallowed
     #endif
-    if let existingScene = firstConnectedWindowSceneWithRootViewController(type: QuotesViewController.self, predicate: { quotesViewController in
-      quotesViewController.database.fileURL == databaseURL
-    }) {
+    if let existingScene = firstConnectedWindowSceneContaining(type: QuotesViewController.self, predicate: { _ in true }) {
       requestSceneSessionActivation(existingScene.session, userActivity: nil, options: options)
-    } else if let activity = try? NSUserActivity.showRandomQuotes(databaseURL: databaseURL, quoteIdentifiers: quoteIdentifiers) {
+    } else if let activity = try? NSUserActivity.showRandomQuotes(quoteIdentifiers: quoteIdentifiers) {
       UIApplication.shared.requestSceneSessionActivation(nil, userActivity: activity, options: options)
     }
+  }
+}
+
+private extension UIViewController {
+  func firstDescendant<ViewController: UIViewController>(
+    ofType type: ViewController.Type,
+    matching predicate: (ViewController) -> Bool
+  ) -> ViewController? {
+    if let viewController = self as? ViewController, predicate(viewController) {
+      return viewController
+    }
+    if let presentedViewController,
+       let match = presentedViewController.firstDescendant(ofType: type, matching: predicate)
+    {
+      return match
+    }
+    for child in children {
+      if let match = child.firstDescendant(ofType: type, matching: predicate) {
+        return match
+      }
+    }
+    return nil
   }
 }

@@ -373,6 +373,12 @@ final class LibraryController {
     return result
   }
 
+  func commitPendingEditsAndSave() async throws {
+    guard let activeLibrary else { throw LibraryControllerError.setupNotAvailable }
+    try UIApplication.shared.commitPendingLibraryEdits(for: activeLibrary.session.database)
+    try await activeLibrary.session.database.flush()
+  }
+
   @discardableResult
   func tearDown() async -> Bool {
     launchAttempt?.task.cancel()
