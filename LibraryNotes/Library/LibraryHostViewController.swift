@@ -72,6 +72,12 @@ final class LibraryHostViewController: UIViewController {
         message: "Dogeared is preserving recovery copies and verifying the iCloud library.",
         showsActivity: true
       )
+    case .movingToLocal:
+      showStatus(
+        title: "Moving Library to This Device…",
+        message: "Dogeared is backing up any previous local library and verifying the replacement.",
+        showsActivity: true
+      )
     case .setupRequired(let context):
       showSetup(context)
     case .ready(let session):
@@ -85,19 +91,19 @@ final class LibraryHostViewController: UIViewController {
         show(makeReadyViewController(session))
         readyGeneration = session.generation
       }
-      presentMoveFailure(error)
+      presentMoveFailure(error, location: session.location)
     case .recoveryRequired(let failure):
       showRecovery(failure)
     }
   }
 
-  private func presentMoveFailure(_ error: any Error) {
+  private func presentMoveFailure(_ error: any Error, location: LibraryStorageLocation) {
     let description = error.localizedDescription
     guard presentedMoveFailureDescription != description, presentedViewController == nil else { return }
     presentedMoveFailureDescription = description
     let alert = UIAlertController(
-      title: "Library Still on This Device",
-      message: "The move did not finish. Your local library remains active, and Dogeared kept the recovery material needed to retry.\n\n\(description)",
+      title: location == .iCloud ? "Library Still in iCloud" : "Library Still on This Device",
+      message: "The move did not finish. Your selected library remains active, and Dogeared kept the recovery material needed to retry.\n\n\(description)",
       preferredStyle: .alert
     )
     alert.addAction(UIAlertAction(title: "OK", style: .default))
@@ -473,6 +479,7 @@ final class LibrarySettingsViewController: UIViewController {
     switch libraryController.currentSession?.location {
     case .local:
       storageValueLabel.text = "On This Device"
+      moveButton.configuration?.title = "Move Library to iCloud"
       if libraryController.canMoveLocalLibraryToICloud() {
         storageDetailLabel.text = "This library is stored locally. Moving it retains the local file as a recovery copy; it will no longer be edited after the switch."
         moveButton.isHidden = false
@@ -482,8 +489,13 @@ final class LibrarySettingsViewController: UIViewController {
       }
     case .iCloud:
       storageValueLabel.text = "iCloud Drive"
-      storageDetailLabel.text = "Dogeared is using iCloud storage. A successful save makes the local iCloud copy current; delivery to other devices continues asynchronously."
-      moveButton.isHidden = true
+      storageDetailLabel.text = "Dogeared is using iCloud storage. Moving to this device replaces the local library after saving a backup of any previous local file. The iCloud library is left intact."
+      #if targetEnvironment(macCatalyst)
+        moveButton.configuration?.title = "Move Library to This Mac"
+      #else
+        moveButton.configuration?.title = "Move Library to This Device"
+      #endif
+      moveButton.isHidden = false
     case nil:
       storageValueLabel.text = "Unavailable"
       storageDetailLabel.text = "Open the library before changing its storage location."
@@ -496,9 +508,17 @@ final class LibrarySettingsViewController: UIViewController {
     moveTask = Task { [weak self] in
       guard let self else { return }
       do {
-        let destination = try await libraryController.inspectICloudMoveDestination()
+        let destination: LibraryMoveDestination = if libraryController.currentSession?.location == .iCloud {
+          try libraryController.inspectLocalMoveDestination()
+        } else {
+          try await libraryController.inspectICloudMoveDestination()
+        }
         setBusy(false)
-        confirmMove(destination: destination)
+        if libraryController.currentSession?.location == .iCloud {
+          confirmMoveToLocal(destination: destination)
+        } else {
+          confirmMove(destination: destination)
+        }
       } catch {
         setBusy(false)
         showError(error)
@@ -519,6 +539,37 @@ final class LibrarySettingsViewController: UIViewController {
       self?.performMove()
     })
     present(alert, animated: true)
+  }
+
+  private func confirmMoveToLocal(destination: LibraryMoveDestination) {
+    let message = switch destination {
+    case .empty:
+      "Dogeared will copy and verify the iCloud library on this device, then switch to it. The iCloud library will remain intact."
+    case .existing:
+      "The existing local library will be replaced, not merged. Dogeared will first back it up in the app's Application Support/Library/Recovery folder, then copy and verify the iCloud library. The backup is not automatically visible in Finder, and the iCloud library remains intact."
+    }
+    let alert = UIAlertController(title: "Move Library to This Device?", message: message, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+    alert.addAction(UIAlertAction(title: "Replace Local Library", style: .destructive) { [weak self] _ in
+      self?.performMoveToLocal()
+    })
+    present(alert, animated: true)
+  }
+
+  private func performMoveToLocal() {
+    setBusy(true)
+    moveTask = Task { [weak self] in
+      guard let self else { return }
+      do {
+        _ = try await libraryController.moveICloudLibraryToLocal()
+        setBusy(false)
+      } catch {
+        if viewIfLoaded?.window != nil {
+          setBusy(false)
+          showError(error)
+        }
+      }
+    }
   }
 
   private func performMove() {

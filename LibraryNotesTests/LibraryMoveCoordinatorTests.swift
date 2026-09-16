@@ -6,6 +6,278 @@ import XCTest
 
 @MainActor
 final class LibraryMoveCoordinatorTests: XCTestCase {
+  func testCloudToLocalReplacesExistingLibraryAndRetainsPreviousLocalBackup() async throws {
+    let directory = try MoveTestDirectory(name: "Replace Local")
+    addTeardownBlock { directory.remove() }
+    let cloudURL = directory.url.appendingPathComponent("Cloud/dogeared.libnotes")
+    let localURL = directory.url.appendingPathComponent("Local/dogeared.libnotes")
+    try FileManager.default.createDirectory(at: cloudURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: localURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let cloud = try NoteDatabase(fileURL: cloudURL, authorDescription: "cloud")
+    let oldLocal = try NoteDatabase(fileURL: localURL, authorDescription: "local")
+    let cloudID = try cloud.createNote(.simpleTest)
+    let oldLocalID = try oldLocal.createNote(.withChallenges)
+    let store = InMemoryMoveToLocalOperationStore()
+    let coordinator = LibraryMoveToLocalCoordinator(
+      operationStore: store,
+      recoveryRootURL: directory.url.appendingPathComponent("Recovery"),
+      authorDescription: "test",
+      documentOpener: MoveTestDocument.open
+    )
+
+    let operation = try await coordinator.move(database: cloud, to: localURL, iCloudIdentityTokenData: Data([1]))
+
+    XCTAssertEqual(operation.phase, .verified)
+    let backupURL = try XCTUnwrap(operation.localBackupURL)
+    let replacement = try NoteDatabase(fileURL: localURL, authorDescription: "verify")
+    XCTAssertEqual(try replacement.note(noteIdentifier: cloudID), .simpleTest)
+    XCTAssertThrowsError(try replacement.note(noteIdentifier: oldLocalID))
+    let backup = try NoteDatabase(fileURL: backupURL, authorDescription: "verify")
+    XCTAssertEqual(try backup.note(noteIdentifier: oldLocalID), .withChallenges)
+    XCTAssertThrowsError(try backup.note(noteIdentifier: cloudID))
+    XCTAssertEqual(try cloud.note(noteIdentifier: cloudID), .simpleTest)
+    coordinator.complete(operation)
+    XCTAssertNil(store.operation)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: backupURL.path))
+  }
+
+  func testCloudToLocalInterruptedAfterBackupResumesWithoutOverwritingBackup() async throws {
+    let directory = try MoveTestDirectory(name: "Resume Local")
+    addTeardownBlock { directory.remove() }
+    let cloudURL = directory.url.appendingPathComponent("Cloud/dogeared.libnotes")
+    let localURL = directory.url.appendingPathComponent("Local/dogeared.libnotes")
+    try FileManager.default.createDirectory(at: cloudURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: localURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let cloud = try NoteDatabase(fileURL: cloudURL, authorDescription: "cloud")
+    let local = try NoteDatabase(fileURL: localURL, authorDescription: "local")
+    let cloudID = try cloud.createNote(.simpleTest)
+    let oldLocalID = try local.createNote(.withChallenges)
+    let store = InMemoryMoveToLocalOperationStore()
+    let recoveryRootURL = directory.url.appendingPathComponent("Recovery")
+    let interrupted = LibraryMoveToLocalCoordinator(
+      operationStore: store,
+      recoveryRootURL: recoveryRootURL,
+      authorDescription: "test",
+      documentOpener: MoveTestDocument.open,
+      replace: { _, _ in throw MoveTestError.interrupted }
+    )
+    do {
+      _ = try await interrupted.move(database: cloud, to: localURL, iCloudIdentityTokenData: Data([2]))
+      XCTFail("Expected interrupted replacement")
+    } catch MoveTestError.interrupted {}
+    let pending = try XCTUnwrap(store.operation)
+    XCTAssertEqual(pending.phase, .backedUp)
+    let backupURL = try XCTUnwrap(pending.localBackupURL)
+    let resumed = LibraryMoveToLocalCoordinator(
+      operationStore: store,
+      recoveryRootURL: recoveryRootURL,
+      authorDescription: "test",
+      documentOpener: MoveTestDocument.open
+    )
+
+    let operation = try await resumed.resume(pending)
+
+    XCTAssertEqual(operation.phase, .verified)
+    XCTAssertEqual(try NoteDatabase(fileURL: backupURL, authorDescription: "verify").note(noteIdentifier: oldLocalID), .withChallenges)
+    XCTAssertEqual(try NoteDatabase(fileURL: localURL, authorDescription: "verify").note(noteIdentifier: cloudID), .simpleTest)
+    XCTAssertThrowsError(try NoteDatabase(fileURL: localURL, authorDescription: "verify").note(noteIdentifier: oldLocalID))
+  }
+
+  func testCloudToLocalWithoutPreviousLocalLibraryNeedsNoBackup() async throws {
+    let directory = try MoveTestDirectory(name: "Empty Local")
+    addTeardownBlock { directory.remove() }
+    let cloudURL = directory.url.appendingPathComponent("Cloud/dogeared.libnotes")
+    let localURL = directory.url.appendingPathComponent("Local/dogeared.libnotes")
+    try FileManager.default.createDirectory(at: cloudURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let cloud = try NoteDatabase(fileURL: cloudURL, authorDescription: "cloud")
+    let cloudID = try cloud.createNote(.simpleTest)
+    let coordinator = LibraryMoveToLocalCoordinator(
+      operationStore: InMemoryMoveToLocalOperationStore(),
+      recoveryRootURL: directory.url.appendingPathComponent("Recovery"),
+      authorDescription: "test",
+      documentOpener: MoveTestDocument.open
+    )
+
+    let operation = try await coordinator.move(database: cloud, to: localURL, iCloudIdentityTokenData: Data([3]))
+
+    XCTAssertNil(operation.localBackupURL)
+    XCTAssertEqual(try NoteDatabase(fileURL: localURL, authorDescription: "verify").note(noteIdentifier: cloudID), .simpleTest)
+  }
+
+  func testControllerSwitchesFromCloudOnlyAfterVerifiedLocalReplacement() async throws {
+    let directory = try MoveTestDirectory(name: "Controller Cloud to Local")
+    addTeardownBlock { directory.remove() }
+    let cloudRoot = directory.url.appendingPathComponent("Cloud")
+    let localRoot = directory.url.appendingPathComponent("Local")
+    let cloudURL = cloudRoot.appendingPathComponent("Documents/dogeared.libnotes")
+    let localURL = localRoot.appendingPathComponent("Library/dogeared.libnotes")
+    try FileManager.default.createDirectory(at: cloudURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: localURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let cloud = try NoteDatabase(fileURL: cloudURL, authorDescription: "fixture")
+    let local = try NoteDatabase(fileURL: localURL, authorDescription: "fixture")
+    let cloudID = try cloud.createNote(.simpleTest)
+    let localID = try local.createNote(.withChallenges)
+    let selectionStore = MoveTestSelectionStore(selection: LibrarySelection(
+      location: .iCloud, isSetupComplete: true, iCloudIdentityTokenData: Data([4])
+    ))
+    let operationStore = InMemoryMoveToLocalOperationStore()
+    let opener: LibraryController.DocumentOpener = MoveTestDocument.open
+    let controller = LibraryController(
+      selectionStore: selectionStore,
+      locationResolver: LibraryLocationResolver(
+        applicationSupportDirectory: { localRoot },
+        ubiquityContainerURL: { _ in cloudRoot }
+      ),
+      discoveryService: LibraryDiscoveryService(
+        fileExists: { FileManager.default.fileExists(atPath: $0.path) },
+        discoverCloud: { url, _, _ in LibraryCloudDiscovery(canonicalURL: url, duplicateURLs: []) },
+        currentICloudIdentityTokenData: { Data([4]) },
+        legacyCandidateURLs: { [] }
+      ),
+      setupCoordinator: MoveUnavailableSetupCoordinator(),
+      moveToLocalCoordinator: LibraryMoveToLocalCoordinator(
+        operationStore: operationStore,
+        recoveryRootURL: directory.url.appendingPathComponent("Recovery"),
+        authorDescription: "test",
+        documentOpener: opener
+      ),
+      candidateHistoryStore: MoveCandidateHistoryStore(),
+      authorDescription: "test",
+      starterLibraryURL: { nil },
+      documentOpener: opener
+    )
+    let cloudSession = try await controller.openSelectedLibrary()
+
+    let localSession = try await controller.moveICloudLibraryToLocal()
+
+    XCTAssertEqual(localSession.location, .local)
+    XCTAssertEqual(selectionStore.selection?.location, .local)
+    XCTAssertFalse(controller.isCurrent(generation: cloudSession.generation))
+    XCTAssertNil(operationStore.operation)
+    XCTAssertEqual(try localSession.database.note(noteIdentifier: cloudID), .simpleTest)
+    XCTAssertThrowsError(try localSession.database.note(noteIdentifier: localID))
+    XCTAssertEqual(try cloud.note(noteIdentifier: cloudID), .simpleTest)
+  }
+
+  func testFailedCloudToLocalReplacementKeepsCloudSelected() async throws {
+    let directory = try MoveTestDirectory(name: "Failed Cloud to Local")
+    addTeardownBlock { directory.remove() }
+    let cloudRoot = directory.url.appendingPathComponent("Cloud")
+    let localRoot = directory.url.appendingPathComponent("Local")
+    let cloudURL = cloudRoot.appendingPathComponent("Documents/dogeared.libnotes")
+    let localURL = localRoot.appendingPathComponent("Library/dogeared.libnotes")
+    try FileManager.default.createDirectory(at: cloudURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: localURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    _ = try NoteDatabase(fileURL: cloudURL, authorDescription: "fixture")
+    _ = try NoteDatabase(fileURL: localURL, authorDescription: "fixture")
+    let selectionStore = MoveTestSelectionStore(selection: LibrarySelection(
+      location: .iCloud, isSetupComplete: true, iCloudIdentityTokenData: Data([5])
+    ))
+    let operationStore = InMemoryMoveToLocalOperationStore()
+    let opener: LibraryController.DocumentOpener = MoveTestDocument.open
+    let controller = LibraryController(
+      selectionStore: selectionStore,
+      locationResolver: LibraryLocationResolver(
+        applicationSupportDirectory: { localRoot },
+        ubiquityContainerURL: { _ in cloudRoot }
+      ),
+      discoveryService: LibraryDiscoveryService(
+        fileExists: { FileManager.default.fileExists(atPath: $0.path) },
+        discoverCloud: { url, _, _ in LibraryCloudDiscovery(canonicalURL: url, duplicateURLs: []) },
+        currentICloudIdentityTokenData: { Data([5]) },
+        legacyCandidateURLs: { [] }
+      ),
+      setupCoordinator: MoveUnavailableSetupCoordinator(),
+      moveToLocalCoordinator: LibraryMoveToLocalCoordinator(
+        operationStore: operationStore,
+        recoveryRootURL: directory.url.appendingPathComponent("Recovery"),
+        authorDescription: "test",
+        documentOpener: opener,
+        replace: { _, _ in throw MoveTestError.interrupted }
+      ),
+      candidateHistoryStore: MoveCandidateHistoryStore(),
+      authorDescription: "test",
+      starterLibraryURL: { nil },
+      documentOpener: opener
+    )
+    _ = try await controller.openSelectedLibrary()
+
+    do {
+      _ = try await controller.moveICloudLibraryToLocal()
+      XCTFail("Expected replacement failure")
+    } catch MoveTestError.interrupted {}
+
+    XCTAssertEqual(controller.currentSession?.location, .iCloud)
+    XCTAssertEqual(selectionStore.selection?.location, .iCloud)
+    XCTAssertEqual(operationStore.operation?.phase, .backedUp)
+  }
+
+  func testLaunchResumesInterruptedCloudToLocalReplacement() async throws {
+    let directory = try MoveTestDirectory(name: "Relaunch Cloud to Local")
+    addTeardownBlock { directory.remove() }
+    let cloudRoot = directory.url.appendingPathComponent("Cloud")
+    let localRoot = directory.url.appendingPathComponent("Local")
+    let cloudURL = cloudRoot.appendingPathComponent("Documents/dogeared.libnotes")
+    let localURL = localRoot.appendingPathComponent("Library/dogeared.libnotes")
+    try FileManager.default.createDirectory(at: cloudURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: localURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let cloud = try NoteDatabase(fileURL: cloudURL, authorDescription: "fixture")
+    let oldLocal = try NoteDatabase(fileURL: localURL, authorDescription: "fixture")
+    let cloudID = try cloud.createNote(.simpleTest)
+    let oldLocalID = try oldLocal.createNote(.withChallenges)
+    let operationStore = InMemoryMoveToLocalOperationStore()
+    let recoveryRootURL = directory.url.appendingPathComponent("Recovery")
+    let opener: LibraryController.DocumentOpener = MoveTestDocument.open
+    let interrupted = LibraryMoveToLocalCoordinator(
+      operationStore: operationStore,
+      recoveryRootURL: recoveryRootURL,
+      authorDescription: "test",
+      documentOpener: opener,
+      replace: { _, _ in throw MoveTestError.interrupted }
+    )
+    do {
+      _ = try await interrupted.move(database: cloud, to: localURL, iCloudIdentityTokenData: Data([6]))
+      XCTFail("Expected interruption")
+    } catch MoveTestError.interrupted {}
+    let backupURL = try XCTUnwrap(operationStore.operation?.localBackupURL)
+    let selectionStore = MoveTestSelectionStore(selection: LibrarySelection(
+      location: .iCloud, isSetupComplete: true, iCloudIdentityTokenData: Data([6])
+    ))
+    let controller = LibraryController(
+      selectionStore: selectionStore,
+      locationResolver: LibraryLocationResolver(
+        applicationSupportDirectory: { localRoot },
+        ubiquityContainerURL: { _ in cloudRoot }
+      ),
+      discoveryService: LibraryDiscoveryService(
+        fileExists: { FileManager.default.fileExists(atPath: $0.path) },
+        discoverCloud: { url, _, _ in LibraryCloudDiscovery(canonicalURL: url, duplicateURLs: []) },
+        currentICloudIdentityTokenData: { Data([6]) },
+        legacyCandidateURLs: { [] }
+      ),
+      setupCoordinator: MoveUnavailableSetupCoordinator(),
+      moveToLocalCoordinator: LibraryMoveToLocalCoordinator(
+        operationStore: operationStore,
+        recoveryRootURL: recoveryRootURL,
+        authorDescription: "test",
+        documentOpener: opener
+      ),
+      candidateHistoryStore: MoveCandidateHistoryStore(),
+      authorDescription: "test",
+      starterLibraryURL: { nil },
+      documentOpener: opener
+    )
+
+    let session = try await controller.openSelectedLibrary()
+
+    XCTAssertEqual(session.location, .local)
+    XCTAssertEqual(selectionStore.selection?.location, .local)
+    XCTAssertNil(operationStore.operation)
+    XCTAssertEqual(try session.database.note(noteIdentifier: cloudID), .simpleTest)
+    XCTAssertThrowsError(try session.database.note(noteIdentifier: oldLocalID))
+    XCTAssertEqual(try NoteDatabase(fileURL: backupURL, authorDescription: "verify").note(noteIdentifier: oldLocalID), .withChallenges)
+  }
+
   func testMoveToEmptyCloudPublishesVerifiedCopyAndRetainsRecovery() async throws {
     let directory = try MoveTestDirectory(name: "Empty Cloud Move")
     addTeardownBlock { directory.remove() }
@@ -312,6 +584,15 @@ private final class InMemoryMoveOperationStore: LibraryMoveOperationStoring {
 
   func load() throws -> LibraryMoveOperation? { operation }
   func save(_ operation: LibraryMoveOperation) throws { self.operation = operation }
+  func clear() { operation = nil }
+}
+
+@MainActor
+private final class InMemoryMoveToLocalOperationStore: LibraryMoveToLocalOperationStoring {
+  var operation: LibraryMoveToLocalOperation?
+
+  func load() throws -> LibraryMoveToLocalOperation? { operation }
+  func save(_ operation: LibraryMoveToLocalOperation) throws { self.operation = operation }
   func clear() { operation = nil }
 }
 

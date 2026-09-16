@@ -548,14 +548,16 @@ extension DocumentListViewController {
 
   private var librarySettingsAction: UIAction {
     UIAction(title: "Library Settings", image: UIImage(systemName: "externaldrive")) { [weak self] _ in
-      guard let self,
-            let controller = (UIApplication.shared.delegate as? AppDelegate)?.libraryController
-      else {
-        return
-      }
-      let settings = LibrarySettingsViewController(libraryController: controller)
-      present(UINavigationController(rootViewController: settings), animated: true)
+      self?.showLibrarySettings()
     }
+  }
+
+  @objc func showLibrarySettings() {
+    guard let controller = (UIApplication.shared.delegate as? AppDelegate)?.libraryController else {
+      return
+    }
+    let settings = LibrarySettingsViewController(libraryController: controller)
+    present(UINavigationController(rootViewController: settings), animated: true)
   }
 
   /// A `UIAction` for importing books from LibraryThing or Goodreads

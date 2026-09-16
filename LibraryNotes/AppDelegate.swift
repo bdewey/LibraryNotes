@@ -18,6 +18,14 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
   var window: UIWindow?
   lazy var libraryController = LibraryController(authorDescription: UIDevice.current.name)
 
+  static var librarySettingsCommand: UICommand {
+    UICommand(
+      title: "Library Settings…",
+      image: UIImage(systemName: "externaldrive"),
+      action: #selector(NotebookViewController.showLibrarySettings)
+    )
+  }
+
   public static let appName = "Dogeared"
 
   // This is here to force initialization of the PromptType, which registers the class
@@ -146,6 +154,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         identifier: .init("org.brians-brain.LibraryNotes.Import"),
         options: .displayInline,
         children: [
+          Self.librarySettingsCommand,
           exportMenu,
         ]
       ),

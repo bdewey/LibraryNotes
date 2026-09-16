@@ -6,6 +6,19 @@ import XCTest
 
 @MainActor
 final class LibraryControllerTests: XCTestCase {
+  func testCatalystLibrarySettingsCommandTargetsNotebookRoute() throws {
+    let command = AppDelegate.librarySettingsCommand
+    let databaseURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("Library Settings Command \(UUID().uuidString).libnotes")
+    defer { try? FileManager.default.removeItem(at: databaseURL) }
+    let database = try NoteDatabase(fileURL: databaseURL, authorDescription: "settings command")
+    let notebook = NotebookViewController(database: database)
+
+    XCTAssertEqual(command.title, "Library Settings…")
+    XCTAssertEqual(command.action, #selector(NotebookViewController.showLibrarySettings))
+    XCTAssertTrue(notebook.responds(to: command.action))
+  }
+
   func testUnitTestHostIsDetected() {
     XCTAssertTrue(SceneDelegate.isUnitTesting)
   }
