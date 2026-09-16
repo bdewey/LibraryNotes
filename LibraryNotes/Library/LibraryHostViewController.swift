@@ -16,6 +16,7 @@ final class LibraryHostViewController: UIViewController {
   private var readyGeneration: UUID?
   private var selectedSetupLocation: LibraryStorageLocation = .local
   private var presentedRecoveryCandidateIDs = Set<String>()
+  private var presentedMoveFailureDescription: String?
 
   init(
     libraryController: LibraryController,
@@ -65,6 +66,12 @@ final class LibraryHostViewController: UIViewController {
       showStatus(title: "Downloading Library…", message: "Waiting for iCloud Drive to make the library available.", showsActivity: true)
     case .initializing:
       showStatus(title: "Creating Library…", message: "Validating and reopening your library.", showsActivity: true)
+    case .movingToICloud:
+      showStatus(
+        title: "Moving Library to iCloud…",
+        message: "Dogeared is preserving recovery copies and verifying the iCloud library.",
+        showsActivity: true
+      )
     case .setupRequired(let context):
       showSetup(context)
     case .ready(let session):
@@ -73,9 +80,28 @@ final class LibraryHostViewController: UIViewController {
         readyGeneration = session.generation
       }
       presentNextRecoveryCandidate(from: session)
+    case .moveFailed(let session, let error):
+      if readyGeneration != session.generation {
+        show(makeReadyViewController(session))
+        readyGeneration = session.generation
+      }
+      presentMoveFailure(error)
     case .recoveryRequired(let failure):
       showRecovery(failure)
     }
+  }
+
+  private func presentMoveFailure(_ error: any Error) {
+    let description = error.localizedDescription
+    guard presentedMoveFailureDescription != description, presentedViewController == nil else { return }
+    presentedMoveFailureDescription = description
+    let alert = UIAlertController(
+      title: "Library Still on This Device",
+      message: "The move did not finish. Your local library remains active, and Dogeared kept the recovery material needed to retry.\n\n\(description)",
+      preferredStyle: .alert
+    )
+    alert.addAction(UIAlertAction(title: "OK", style: .default))
+    present(alert, animated: true)
   }
 
   private func showSetup(_ context: LibrarySetupContext) {
@@ -370,5 +396,158 @@ private final class LibrarySetupViewController: UIViewController {
       stack.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor),
       stack.widthAnchor.constraint(lessThanOrEqualToConstant: 520),
     ])
+  }
+}
+
+@MainActor
+final class LibrarySettingsViewController: UIViewController {
+  init(libraryController: LibraryController) {
+    self.libraryController = libraryController
+    super.init(nibName: nil, bundle: nil)
+    title = "Library"
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  private let libraryController: LibraryController
+  private let storageValueLabel = UILabel()
+  private let storageDetailLabel = UILabel()
+  private let moveButton = UIButton(type: .system)
+  private let activityIndicator = UIActivityIndicatorView(style: .medium)
+  private var stateSubscription: AnyCancellable?
+  private var moveTask: Task<Void, Never>?
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = .grailBackground
+    navigationItem.rightBarButtonItem = UIBarButtonItem(
+      systemItem: .done,
+      primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) }
+    )
+
+    let storageTitleLabel = UILabel()
+    storageTitleLabel.text = "Storage Location"
+    storageTitleLabel.font = .preferredFont(forTextStyle: .headline)
+    storageValueLabel.font = .preferredFont(forTextStyle: .title3)
+    storageDetailLabel.font = .preferredFont(forTextStyle: .footnote)
+    storageDetailLabel.textColor = .secondaryLabel
+    storageDetailLabel.numberOfLines = 0
+    moveButton.configuration = .borderedProminent()
+    moveButton.configuration?.title = "Move Library to iCloud"
+    moveButton.addAction(UIAction { [weak self] _ in self?.prepareMove() }, for: .touchUpInside)
+
+    let buttonRow = UIStackView(arrangedSubviews: [moveButton, activityIndicator])
+    buttonRow.axis = .horizontal
+    buttonRow.spacing = 12
+    buttonRow.alignment = .center
+    let stack = UIStackView(arrangedSubviews: [
+      storageTitleLabel,
+      storageValueLabel,
+      storageDetailLabel,
+      buttonRow,
+    ])
+    stack.axis = .vertical
+    stack.spacing = 12
+    view.addSubview(stack)
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+      stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 32),
+      stack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+      stack.leadingAnchor.constraint(greaterThanOrEqualTo: view.layoutMarginsGuide.leadingAnchor),
+      stack.trailingAnchor.constraint(lessThanOrEqualTo: view.layoutMarginsGuide.trailingAnchor),
+      stack.widthAnchor.constraint(lessThanOrEqualToConstant: 520),
+    ])
+
+    stateSubscription = libraryController.$state.sink { [weak self] _ in self?.updateState() }
+    updateState()
+  }
+
+  deinit {
+    moveTask?.cancel()
+  }
+
+  private func updateState() {
+    switch libraryController.currentSession?.location {
+    case .local:
+      storageValueLabel.text = "On This Device"
+      if libraryController.canMoveLocalLibraryToICloud() {
+        storageDetailLabel.text = "This library is stored locally. Moving it retains the local file as a recovery copy; it will no longer be edited after the switch."
+        moveButton.isHidden = false
+      } else {
+        storageDetailLabel.text = "This library is stored locally. Sign in to iCloud Drive to make cloud storage available."
+        moveButton.isHidden = true
+      }
+    case .iCloud:
+      storageValueLabel.text = "iCloud Drive"
+      storageDetailLabel.text = "Dogeared is using iCloud storage. A successful save makes the local iCloud copy current; delivery to other devices continues asynchronously."
+      moveButton.isHidden = true
+    case nil:
+      storageValueLabel.text = "Unavailable"
+      storageDetailLabel.text = "Open the library before changing its storage location."
+      moveButton.isHidden = true
+    }
+  }
+
+  private func prepareMove() {
+    setBusy(true)
+    moveTask = Task { [weak self] in
+      guard let self else { return }
+      do {
+        let destination = try await libraryController.inspectICloudMoveDestination()
+        setBusy(false)
+        confirmMove(destination: destination)
+      } catch {
+        setBusy(false)
+        showError(error)
+      }
+    }
+  }
+
+  private func confirmMove(destination: LibraryMoveDestination) {
+    let message = switch destination {
+    case .empty:
+      "Dogeared will copy and verify this library in iCloud, then keep the local file as a recovery copy."
+    case .existing:
+      "An iCloud library already exists. Dogeared will merge it with this local library using the normal library import rules, preserve both recovery copies, and verify the result before switching."
+    }
+    let alert = UIAlertController(title: "Move Library to iCloud?", message: message, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+    alert.addAction(UIAlertAction(title: "Move", style: .default) { [weak self] _ in
+      self?.performMove()
+    })
+    present(alert, animated: true)
+  }
+
+  private func performMove() {
+    setBusy(true)
+    moveTask = Task { [weak self] in
+      guard let self else { return }
+      do {
+        _ = try await libraryController.moveLocalLibraryToICloud()
+      } catch {
+        if viewIfLoaded?.window != nil {
+          setBusy(false)
+          showError(error)
+        }
+      }
+    }
+  }
+
+  private func setBusy(_ isBusy: Bool) {
+    moveButton.isEnabled = !isBusy
+    if isBusy {
+      activityIndicator.startAnimating()
+    } else {
+      activityIndicator.stopAnimating()
+    }
+  }
+
+  private func showError(_ error: any Error) {
+    let alert = UIAlertController(title: "Could Not Move Library", message: error.localizedDescription, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: "OK", style: .default))
+    present(alert, animated: true)
   }
 }

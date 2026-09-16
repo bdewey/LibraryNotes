@@ -165,6 +165,11 @@ final class SavingTextEditViewController: UIViewController, TextEditViewControll
 
   var displayedMarkdown: String { textEditViewController.parsedAttributedString.rawString.string }
 
+  var pendingRecoveryDraft: LibraryEditorRecoveryDraft? {
+    guard hasUnsavedChanges else { return nil }
+    return LibraryEditorRecoveryDraft(noteIdentifier: noteIdentifier, markdown: displayedMarkdown)
+  }
+
   func replacePendingMarkdown(_ markdown: String) {
     textEditViewController.markdown = markdown
     markPendingEdits()

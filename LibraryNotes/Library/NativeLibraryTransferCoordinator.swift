@@ -4,6 +4,11 @@ import Foundation
 import LibraryNotesCore
 import UIKit
 
+struct LibraryEditorRecoveryDraft: Codable, Equatable {
+  let noteIdentifier: String
+  let markdown: String
+}
+
 struct NativeLibraryImportPreparation {
   let id: UUID
   let sourceURL: URL
@@ -17,6 +22,37 @@ struct NativeLibraryImportPreparation {
 
 @MainActor
 extension UIApplication {
+  func pendingLibraryEditorDrafts(for database: NoteDatabase) -> [LibraryEditorRecoveryDraft] {
+    var visited = Set<ObjectIdentifier>()
+    var drafts: [LibraryEditorRecoveryDraft] = []
+    for case let scene as UIWindowScene in connectedScenes {
+      for window in scene.windows {
+        collectPendingLibraryEditorDrafts(
+          in: window.rootViewController,
+          database: database,
+          visited: &visited,
+          drafts: &drafts
+        )
+      }
+    }
+    return drafts
+  }
+
+  /// Commits pending editor buffers and partial study results before replacing the active library.
+  func commitPendingLibraryState(for database: NoteDatabase) throws {
+    try commitPendingLibraryEdits(for: database)
+    var visited = Set<ObjectIdentifier>()
+    for case let scene as UIWindowScene in connectedScenes {
+      for window in scene.windows {
+        try commitPendingStudyResults(
+          in: window.rootViewController,
+          database: database,
+          visited: &visited
+        )
+      }
+    }
+  }
+
   /// Commits pending text buffers in every connected window that uses `database`.
   func commitPendingLibraryEdits(for database: NoteDatabase) throws {
     var visited = Set<ObjectIdentifier>()
@@ -52,6 +88,62 @@ extension UIApplication {
     )
     for child in viewController.children {
       try commitPendingLibraryEdits(in: child, database: database, visited: &visited)
+    }
+  }
+
+  private func commitPendingStudyResults(
+    in viewController: UIViewController?,
+    database: NoteDatabase,
+    visited: inout Set<ObjectIdentifier>
+  ) throws {
+    guard let viewController else { return }
+    let identifier = ObjectIdentifier(viewController)
+    guard visited.insert(identifier).inserted else { return }
+
+    if let studyRoute = viewController as? LibraryStudyRouteViewController,
+       studyRoute.database === database
+    {
+      try studyRoute.commitPendingResultsForLibraryTransition()
+    }
+    try commitPendingStudyResults(
+      in: viewController.presentedViewController,
+      database: database,
+      visited: &visited
+    )
+    for child in viewController.children {
+      try commitPendingStudyResults(in: child, database: database, visited: &visited)
+    }
+  }
+
+  private func collectPendingLibraryEditorDrafts(
+    in viewController: UIViewController?,
+    database: NoteDatabase,
+    visited: inout Set<ObjectIdentifier>,
+    drafts: inout [LibraryEditorRecoveryDraft]
+  ) {
+    guard let viewController else { return }
+    let identifier = ObjectIdentifier(viewController)
+    guard visited.insert(identifier).inserted else { return }
+
+    if let editor = viewController as? SavingTextEditViewController,
+       editor.pendingEditDatabase === database,
+       let draft = editor.pendingRecoveryDraft
+    {
+      drafts.append(draft)
+    }
+    collectPendingLibraryEditorDrafts(
+      in: viewController.presentedViewController,
+      database: database,
+      visited: &visited,
+      drafts: &drafts
+    )
+    for child in viewController.children {
+      collectPendingLibraryEditorDrafts(
+        in: child,
+        database: database,
+        visited: &visited,
+        drafts: &drafts
+      )
     }
   }
 }
@@ -130,6 +222,7 @@ final class NativeLibraryTransferCoordinator {
   private let sourceSnapshotter: NativeLibrarySourceSnapshotter
   private var isPerformingCommit = false
   private var pendingSave: PendingSave?
+  private static var activeDatabaseIdentifiers = Set<ObjectIdentifier>()
 
   var hasPendingSave: Bool { pendingSave != nil }
 
@@ -180,8 +273,8 @@ final class NativeLibraryTransferCoordinator {
     guard pendingSave == nil else {
       throw NativeLibraryTransferError.pendingSaveRequiresRetry
     }
-    isPerformingCommit = true
-    defer { isPerformingCommit = false }
+    try beginExclusiveOperation()
+    defer { endExclusiveOperation() }
 
     try commitPendingEdits()
     let operationDirectoryURL = recoveryRootURL
@@ -237,8 +330,8 @@ final class NativeLibraryTransferCoordinator {
     guard let pendingSave else {
       throw NativeLibraryTransferError.noPendingSave
     }
-    isPerformingCommit = true
-    defer { isPerformingCommit = false }
+    try beginExclusiveOperation()
+    defer { endExclusiveOperation() }
 
     do {
       try await database.flush()
@@ -263,8 +356,8 @@ final class NativeLibraryTransferCoordinator {
     guard pendingSave == nil else {
       throw NativeLibraryTransferError.pendingSaveRequiresRetry
     }
-    isPerformingCommit = true
-    defer { isPerformingCommit = false }
+    try beginExclusiveOperation()
+    defer { endExclusiveOperation() }
 
     try commitPendingEdits()
     try await database.flush()
@@ -287,6 +380,27 @@ final class NativeLibraryTransferCoordinator {
     let safeURL = safeDirectoryURL.appendingPathComponent("snapshot.libnotes")
     try database.save(to: safeURL)
     try fileManager.copyItem(at: safeURL, to: destinationURL)
+  }
+
+  static func beginExclusiveOperation(for database: NoteDatabase) throws {
+    let identifier = ObjectIdentifier(database)
+    guard activeDatabaseIdentifiers.insert(identifier).inserted else {
+      throw NativeLibraryTransferError.operationInProgress
+    }
+  }
+
+  static func endExclusiveOperation(for database: NoteDatabase) {
+    activeDatabaseIdentifiers.remove(ObjectIdentifier(database))
+  }
+
+  private func beginExclusiveOperation() throws {
+    try Self.beginExclusiveOperation(for: database)
+    isPerformingCommit = true
+  }
+
+  private func endExclusiveOperation() {
+    isPerformingCommit = false
+    Self.endExclusiveOperation(for: database)
   }
 
   private func refersToSameFile(_ lhs: URL, _ rhs: URL) -> Bool {

@@ -457,6 +457,16 @@ final class LibraryStudyRouteViewController: UIViewController, StudyViewControll
     viewController.didMove(toParent: self)
   }
 
+  func commitPendingResultsForLibraryTransition() throws {
+    guard let studyViewController = children.first(where: { $0 is StudyViewController }) as? StudyViewController,
+          let studySession = studyViewController.pendingResultsForLibraryTransition()
+    else {
+      return
+    }
+    try database.updateStudySessionResults(studySession, on: .now, buryRelatedPrompts: true)
+    studyViewController.markPendingResultsSubmitted()
+  }
+
   func studyViewController(_ studyViewController: StudyViewController, didFinishSession studySession: StudySession) {
     guard isSessionCurrent() else { return }
     do {

@@ -3,6 +3,7 @@
 import Combine
 import Foundation
 import LibraryNotesCore
+import os
 import UIKit
 
 @MainActor
@@ -47,7 +48,9 @@ enum LibraryOpenState {
   case opening(LibrarySelection)
   case initializing(LibraryStorageLocation)
   case setupRequired(LibrarySetupContext)
+  case movingToICloud
   case ready(LibrarySession)
+  case moveFailed(LibrarySession, any Error)
   case recoveryRequired(LibraryOpenFailure)
 }
 
@@ -57,6 +60,7 @@ enum LibraryControllerError: Error, LocalizedError {
   case selectedLibraryMissing
   case starterLibraryMissing
   case setupNotAvailable
+  case localLibraryRequired
 
   var errorDescription: String? {
     switch self {
@@ -70,8 +74,15 @@ enum LibraryControllerError: Error, LocalizedError {
       "The bundled starter library could not be found."
     case .setupNotAvailable:
       "Library setup is not currently available."
+    case .localLibraryRequired:
+      "Only a library stored on this device can be moved to iCloud."
     }
   }
+}
+
+enum LibraryMoveDestination {
+  case empty
+  case existing
 }
 
 /// Manages discovery, setup, and the single library used by the application.
@@ -91,6 +102,11 @@ final class LibraryController {
     let task: Task<LibrarySession, any Error>
   }
 
+  private struct MoveAttempt {
+    let id: UUID
+    let task: Task<LibrarySession, any Error>
+  }
+
   private struct ActiveLibrary {
     let document: any LibraryDocument
     let session: LibrarySession
@@ -100,6 +116,7 @@ final class LibraryController {
   private let locationResolver: LibraryLocationResolver
   private let discoveryService: LibraryDiscoveryService
   private let setupCoordinator: any LibrarySetupCoordinating
+  private let moveCoordinator: any LibraryMoveCoordinating
   private let candidateHistoryStore: any LibraryCandidateHistoryStoring
   private let authorDescription: String
   private let documentOpener: DocumentOpener
@@ -107,6 +124,7 @@ final class LibraryController {
 
   private var launchAttempt: LaunchAttempt?
   private var initializationAttempt: InitializationAttempt?
+  private var moveAttempt: MoveAttempt?
   private var activeLibrary: ActiveLibrary?
   private var registeredCandidateURLs: [URL] = []
 
@@ -115,6 +133,7 @@ final class LibraryController {
     locationResolver: LibraryLocationResolver,
     discoveryService: LibraryDiscoveryService,
     setupCoordinator: any LibrarySetupCoordinating,
+    moveCoordinator: (any LibraryMoveCoordinating)? = nil,
     candidateHistoryStore: any LibraryCandidateHistoryStoring,
     authorDescription: String,
     starterLibraryURL: @escaping () -> URL?,
@@ -124,6 +143,10 @@ final class LibraryController {
     self.locationResolver = locationResolver
     self.discoveryService = discoveryService
     self.setupCoordinator = setupCoordinator
+    self.moveCoordinator = moveCoordinator ?? LibraryMoveCoordinator(
+      authorDescription: authorDescription,
+      documentOpener: documentOpener
+    )
     self.candidateHistoryStore = candidateHistoryStore
     self.authorDescription = authorDescription
     self.starterLibraryURL = starterLibraryURL
@@ -379,12 +402,93 @@ final class LibraryController {
     try await activeLibrary.session.database.flush()
   }
 
+  func inspectICloudMoveDestination() async throws -> LibraryMoveDestination {
+    guard let activeLibrary, activeLibrary.session.location == .local else {
+      throw LibraryControllerError.localLibraryRequired
+    }
+    let destinationURL = try locationResolver.url(for: .iCloud)
+    _ = try identityTokenData(for: .iCloud)
+    let discovery = try await discoveryService.discoverCloud(destinationURL, {}, { _ in })
+    return discovery.canonicalURL == nil ? .empty : .existing
+  }
+
+  func canMoveLocalLibraryToICloud() -> Bool {
+    guard activeLibrary?.session.location == .local,
+          (try? locationResolver.url(for: .iCloud)) != nil,
+          (try? discoveryService.currentICloudIdentityTokenData()) != nil
+    else {
+      return false
+    }
+    return true
+  }
+
+  func moveLocalLibraryToICloud() async throws -> LibrarySession {
+    if let moveAttempt { return try await moveAttempt.task.value }
+    let id = UUID()
+    let task = Task { @MainActor [weak self] in
+      guard let self else { throw LibraryControllerError.supersededOpen }
+      return try await performMoveToICloud()
+    }
+    moveAttempt = MoveAttempt(id: id, task: task)
+    do {
+      let session = try await task.value
+      if moveAttempt?.id == id { moveAttempt = nil }
+      return session
+    } catch {
+      if moveAttempt?.id == id { moveAttempt = nil }
+      throw error
+    }
+  }
+
+  /// Suspends a cloud library immediately when the signed-in iCloud identity changes.
+  func handleICloudIdentityChange() async {
+    guard let activeLibrary else { return }
+    guard activeLibrary.session.location == .iCloud else {
+      state = .ready(activeLibrary.session)
+      return
+    }
+    let selection = try? selectionStore.load()
+    guard let selection, (try? discoveryService.currentICloudIdentityTokenData()) != selection.iCloudIdentityTokenData else {
+      return
+    }
+
+    let failure = LibraryOpenFailure(
+      selection: selection,
+      error: LibraryDiscoveryError.iCloudAccountChanged,
+      candidates: []
+    )
+    do {
+      try UIApplication.shared.commitPendingLibraryState(for: activeLibrary.session.database)
+    } catch {
+      preserveAccountTransitionRecovery(database: activeLibrary.session.database)
+    }
+    let quiescedSession = LibrarySession(
+      database: activeLibrary.session.database,
+      fileURL: activeLibrary.session.fileURL,
+      location: .iCloud,
+      generation: UUID(),
+      recoveryCandidates: []
+    )
+    self.activeLibrary = ActiveLibrary(document: activeLibrary.document, session: quiescedSession)
+    state = .recoveryRequired(failure)
+    do {
+      try await activeLibrary.session.database.flush()
+    } catch {
+      preserveAccountTransitionRecovery(database: activeLibrary.session.database)
+    }
+    self.activeLibrary = nil
+    _ = await activeLibrary.document.close()
+    state = .recoveryRequired(failure)
+  }
+
   @discardableResult
   func tearDown() async -> Bool {
     launchAttempt?.task.cancel()
     launchAttempt = nil
     initializationAttempt?.task.cancel()
     initializationAttempt = nil
+    moveAttempt?.task.cancel()
+    moveAttempt = nil
     let document = activeLibrary?.document
     activeLibrary = nil
     state = .idle
@@ -403,6 +507,11 @@ final class LibraryController {
       return try failLaunch(selection: nil, error: error)
     }
 
+    if let selection, selection.isSetupComplete,
+       let pendingMove = try moveCoordinator.pendingOperation()
+    {
+      return try await resumeMoveDuringLaunch(pendingMove, selection: selection, attemptID: attemptID)
+    }
     if let selection, selection.isSetupComplete {
       return try await openExistingSelection(selection, attemptID: attemptID)
     }
@@ -488,6 +597,146 @@ final class LibraryController {
       throw LibraryControllerError.setupRequired
     } catch {
       return try failLaunch(selection: nil, error: error)
+    }
+  }
+
+  private func performMoveToICloud() async throws -> LibrarySession {
+    guard let activeLibrary, activeLibrary.session.location == .local else {
+      throw LibraryControllerError.localLibraryRequired
+    }
+
+    let destinationURL = try locationResolver.url(for: .iCloud)
+    guard let identityTokenData = try identityTokenData(for: .iCloud) else {
+      throw LibraryDiscoveryError.iCloudIdentityUnavailable
+    }
+    _ = try await discoveryService.discoverCloud(destinationURL, {}, { [weak self] url in
+      self?.registerLegacyCandidate(url)
+    })
+
+    try NativeLibraryTransferCoordinator.beginExclusiveOperation(for: activeLibrary.session.database)
+    defer { NativeLibraryTransferCoordinator.endExclusiveOperation(for: activeLibrary.session.database) }
+    try UIApplication.shared.commitPendingLibraryState(for: activeLibrary.session.database)
+    try await activeLibrary.session.database.flush()
+    let localSelection = LibrarySelection(location: .local, isSetupComplete: true)
+    let quiescedSession = LibrarySession(
+      database: activeLibrary.session.database,
+      fileURL: activeLibrary.session.fileURL,
+      location: .local,
+      generation: UUID(),
+      recoveryCandidates: activeLibrary.session.recoveryCandidates
+    )
+    self.activeLibrary = ActiveLibrary(document: activeLibrary.document, session: quiescedSession)
+    state = .movingToICloud
+
+    do {
+      let operation: LibraryMoveOperation
+      if let pendingOperation = try moveCoordinator.pendingOperation() {
+        try validateIdentity(
+          expectedTokenData: pendingOperation.iCloudIdentityTokenData,
+          for: .iCloud
+        )
+        operation = try await moveCoordinator.resume(pendingOperation)
+      } else {
+        operation = try await moveCoordinator.move(
+          database: activeLibrary.session.database,
+          to: destinationURL,
+          iCloudIdentityTokenData: identityTokenData
+        )
+      }
+      let cloudSelection = LibrarySelection(
+        location: .iCloud,
+        isSetupComplete: true,
+        iCloudIdentityTokenData: operation.iCloudIdentityTokenData
+      )
+      let cloudDocument = try await documentOpener(operation.destinationURL, authorDescription)
+      let cloudSession = LibrarySession(
+        database: cloudDocument.database,
+        fileURL: cloudDocument.fileURL,
+        location: .iCloud,
+        generation: UUID(),
+        recoveryCandidates: discoveryCandidates(registeredCandidateURLs, excluding: operation.destinationURL)
+      )
+      do {
+        try selectionStore.save(cloudSelection)
+        guard await activeLibrary.document.close() else {
+          try selectionStore.save(localSelection)
+          _ = await cloudDocument.close()
+          throw LibraryMoveError.documentCouldNotClose
+        }
+      } catch {
+        _ = await cloudDocument.close()
+        throw error
+      }
+      self.activeLibrary = ActiveLibrary(document: cloudDocument, session: cloudSession)
+      state = .ready(cloudSession)
+      moveCoordinator.complete(operation)
+      return cloudSession
+    } catch {
+      self.activeLibrary = ActiveLibrary(document: activeLibrary.document, session: quiescedSession)
+      state = .moveFailed(quiescedSession, error)
+      throw error
+    }
+  }
+
+  private func resumeMoveDuringLaunch(
+    _ pendingMove: LibraryMoveOperation,
+    selection: LibrarySelection,
+    attemptID: UUID
+  ) async throws -> LibrarySession {
+    do {
+      try validateIdentity(
+        expectedTokenData: pendingMove.iCloudIdentityTokenData,
+        for: .iCloud
+      )
+      state = .movingToICloud
+      let operation = try await moveCoordinator.resume(pendingMove)
+      let cloudSelection = LibrarySelection(
+        location: .iCloud,
+        isSetupComplete: true,
+        iCloudIdentityTokenData: operation.iCloudIdentityTokenData
+      )
+      guard launchAttempt?.id == attemptID else { throw LibraryControllerError.supersededOpen }
+      let session = try await openAndActivate(
+        url: operation.destinationURL,
+        selection: cloudSelection,
+        recoveryCandidates: discoveryCandidates(registeredCandidateURLs, excluding: operation.destinationURL)
+      )
+      do {
+        try selectionStore.save(cloudSelection)
+      } catch {
+        _ = await tearDown()
+        throw error
+      }
+      moveCoordinator.complete(operation)
+      return session
+    } catch {
+      guard selection.location == .local else {
+        return try failLaunch(selection: selection, error: error)
+      }
+      let session = try await openExistingSelection(selection, attemptID: attemptID)
+      state = .moveFailed(session, error)
+      return session
+    }
+  }
+
+  private func preserveAccountTransitionRecovery(database: NoteDatabase) {
+    let directoryURL = NativeLibraryTransferCoordinator.defaultRecoveryRootURL(fileManager: .default)
+      .appendingPathComponent("Account Transitions", isDirectory: true)
+      .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    do {
+      try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+      let recoveryURL = directoryURL.appendingPathComponent("library.libnotes")
+      try database.save(to: recoveryURL)
+      _ = try NoteDatabaseSnapshotValidator.validate(url: recoveryURL)
+      let drafts = UIApplication.shared.pendingLibraryEditorDrafts(for: database)
+      if !drafts.isEmpty {
+        try JSONEncoder().encode(drafts).write(
+          to: directoryURL.appendingPathComponent("pending-editor-drafts.json"),
+          options: .atomic
+        )
+      }
+    } catch {
+      Logger.shared.error("Could not preserve account-transition recovery snapshot: \(error)")
     }
   }
 

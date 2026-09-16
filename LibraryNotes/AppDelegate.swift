@@ -33,7 +33,17 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
     Logger.shared.info("----- Launch application version \(UIApplication.versionString)")
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(iCloudIdentityDidChange),
+      name: NSNotification.Name.NSUbiquityIdentityDidChange,
+      object: nil
+    )
     return true
+  }
+
+  @objc private func iCloudIdentityDidChange() {
+    Task { await libraryController.handleICloudIdentityChange() }
   }
 
   @MainActor
