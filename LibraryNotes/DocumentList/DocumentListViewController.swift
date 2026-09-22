@@ -289,6 +289,36 @@ final class DocumentListViewController: UIViewController {
     }
   }
 
+  /// The trailing action item is retained while its menu contents change. Replacing an item that
+  /// UIKit is in the process of presenting can interrupt its menu transition.
+  private lazy var actionsBarButtonItem: UIBarButtonItem = {
+    let item = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: nil)
+    item.accessibilityIdentifier = "document-list-actions"
+    return item
+  }()
+
+  private struct ActionsMenuState: Equatable {
+    let reviewCount: Int
+    let canSendMail: Bool
+    let isUITesting: Bool
+  }
+
+  private var actionsMenuState: ActionsMenuState?
+
+  private func updateActionsMenuIfNeeded() {
+    let newState = ActionsMenuState(
+      reviewCount: studySession?.count ?? 0,
+      canSendMail: MFMailComposeViewController.canSendMail(),
+      isUITesting: AppDelegate.isUITesting
+    )
+    guard newState != actionsMenuState else { return }
+    actionsMenuState = newState
+    actionsBarButtonItem.menu = UIMenu(children: [
+      actionsMenu,
+      Self.sortMenu,
+    ])
+  }
+
   /// A `UIBarButtonItem` to display at the bottom of the list view.
   ///
   /// If `progressView` is non-nil (indicating a long-running task is happening), this will be a `UIBarButtonItem` wrapping the progress view.
@@ -326,11 +356,6 @@ final class DocumentListViewController: UIViewController {
     }
     self.toolbarItems = toolbarItems
 
-    let navButton = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: UIMenu(children: [
-      actionsMenu,
-      Self.sortMenu,
-    ]))
-    navButton.accessibilityIdentifier = "document-list-actions"
     #if targetEnvironment(macCatalyst)
       if #available(macCatalyst 16.0, *) {
         navigationItem.style = .editor
@@ -341,8 +366,10 @@ final class DocumentListViewController: UIViewController {
         ]
       }
     #else
-      // Fallback on earlier versions
-      navigationItem.rightBarButtonItem = navButton
+      updateActionsMenuIfNeeded()
+      if navigationItem.rightBarButtonItem !== actionsBarButtonItem {
+        navigationItem.rightBarButtonItem = actionsBarButtonItem
+      }
     #endif
   }
 
