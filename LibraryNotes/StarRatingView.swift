@@ -15,7 +15,6 @@ public final class StarRatingView: UIView {
   public var rating = 0 {
     didSet {
       configureUI()
-      delegate?.starRatingView(self, didChangeRating: rating)
     }
   }
 
@@ -53,8 +52,10 @@ public final class StarRatingView: UIView {
       // special case to reset rating to zero
       rating = 0
     } else {
+      guard rating != newRating else { return }
       rating = newRating
     }
+    delegate?.starRatingView(self, didChangeRating: rating)
   }
 
   @available(*, unavailable)

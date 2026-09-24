@@ -1,5 +1,6 @@
 // Copyright (c) 2018-2026  Brian Dewey. Covered by the Apache 2.0 license.
 
+import BookKit
 @testable import Library_Notes
 import LibraryNotesCore
 import UIKit
@@ -148,6 +149,35 @@ final class DocumentFailureRegressionTests: XCTestCase {
     XCTAssertEqual(try database.note(noteIdentifier: identifier).text, "# Second window")
   }
 
+  func testRefreshingBookHeaderDoesNotReportAnEdit() {
+    let header = BookHeader(book: AugmentedBook(title: "Test Book", authors: []))
+    let delegate = BookHeaderDelegateSpy()
+    header.delegate = delegate
+
+    header.update(book: AugmentedBook(title: "Test Book", authors: [], rating: 4))
+
+    XCTAssertEqual(delegate.updateCount, 0)
+  }
+
+  func testBookEditPreservesRatingAndPendingText() throws {
+    let database = try makeDatabase()
+    defer { try? FileManager.default.removeItem(at: database.fileURL) }
+    var note = Note(markdown: "# Test Book")
+    let book = AugmentedBook(title: "Test Book", authors: [])
+    note.metadata.book = book
+    let identifier = try database.createNote(note)
+    let editor = try makeEditor(identifier: identifier, database: database)
+    editor.replacePendingMarkdown("# Test Book\n\nAn added thought")
+    var ratedBook = book
+    ratedBook.rating = 4
+
+    editor.bookHeader(BookHeader(book: book), didUpdate: ratedBook)
+
+    let saved = try database.note(noteIdentifier: identifier)
+    XCTAssertEqual(saved.metadata.book?.rating, 4)
+    XCTAssertEqual(saved.text, "# Test Book\n\nAn added thought")
+  }
+
   func testMissingRestoredNoteDoesNotCreateAnEditableReplacement() throws {
     let database = try makeDatabase()
     defer { try? FileManager.default.removeItem(at: database.fileURL) }
@@ -193,4 +223,15 @@ final class DocumentFailureRegressionTests: XCTestCase {
       DispatchQueue.main.async { continuation.resume() }
     }
   }
+}
+
+@MainActor
+private final class BookHeaderDelegateSpy: BookHeaderDelegate {
+  private(set) var updateCount = 0
+
+  func bookHeader(_ bookHeader: BookHeader, didUpdate book: AugmentedBook) {
+    updateCount += 1
+  }
+
+  func bookHeaderDidRequestReadingHistory(_ bookHeader: BookHeader) {}
 }

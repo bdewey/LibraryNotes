@@ -408,7 +408,7 @@ final class SavingTextEditViewController: UIViewController, TextEditViewControll
   @MainActor
   private func tryUpdateNote() {
     do {
-      try forceSave()
+      try forceSave(preservingBookMetadata: true)
     } catch {
       Logger.textSaving.error("SavingTextEditViewController: Unexpected error saving page: \(error)")
       let alert = UIAlertController(title: "Oops", message: "There was an error saving this note: \(error)", preferredStyle: .alert)
@@ -444,8 +444,12 @@ final class SavingTextEditViewController: UIViewController, TextEditViewControll
   }
 
   /// Saves the current contents to the database, whether or not hasUnsavedChanges is true.
-  private func forceSave() throws {
+  private func forceSave(preservingBookMetadata: Bool = false) throws {
+    let updatedBook = note.metadata.book
     note = try noteForSavingCurrentText()
+    if preservingBookMetadata {
+      note.metadata.book = updatedBook
+    }
     try saveNote()
     hasUnsavedChanges = false
   }
