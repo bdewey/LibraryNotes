@@ -197,6 +197,7 @@ struct QuoteOfTheDayProvider: AppIntentTimelineProvider {
 
   private struct CachedQuotePool {
     var candidates: [QuoteWidgetCandidate]
+    var state: QuoteWidgetCacheState
     var errorDescription: String?
   }
 
@@ -224,7 +225,11 @@ struct QuoteOfTheDayProvider: AppIntentTimelineProvider {
       schedule: schedule,
       date: date,
       manualAdvanceCount: manualAdvanceCount
-    ).map(QuoteDisplayModel.init) ?? diagnosticQuote(key: state.key, errorDescription: cache.errorDescription)
+    ).map(QuoteDisplayModel.init) ?? diagnosticQuote(
+      key: state.key,
+      cacheState: cache.state,
+      errorDescription: cache.errorDescription
+    )
     return QuoteOfTheDayEntry(
       date: date,
       state: state,
@@ -246,24 +251,44 @@ struct QuoteOfTheDayProvider: AppIntentTimelineProvider {
 
   private static func cachedQuotePool(store: QuoteWidgetStore = QuoteWidgetStore()) -> CachedQuotePool {
     do {
-      let candidates = try store.readCandidates()
+      let snapshot = try store.readSnapshot()
       Logger.quoteWidget.info(
-        "Read quote widget database: candidates=\(candidates.count), covers=\(candidates.count { $0.thumbnailImage != nil })"
+        "Read quote widget database: candidates=\(snapshot.candidates.count), covers=\(snapshot.candidates.count { $0.thumbnailImage != nil })"
       )
-      return CachedQuotePool(candidates: candidates, errorDescription: nil)
+      return CachedQuotePool(candidates: snapshot.candidates, state: snapshot.state, errorDescription: nil)
     } catch {
       let errorDescription = error.localizedDescription
       Logger.quoteWidget.error("Could not read quote widget database: \(errorDescription, privacy: .public)")
-      return CachedQuotePool(candidates: [], errorDescription: errorDescription)
+      if let storeError = error as? QuoteWidgetStoreError {
+        switch storeError {
+        case .missingDatabase, .missingQuoteData:
+          return CachedQuotePool(candidates: [], state: .setupRequired, errorDescription: nil)
+        default:
+          break
+        }
+      }
+      return CachedQuotePool(candidates: [], state: .libraryUnavailable, errorDescription: errorDescription)
     }
   }
 
-  private static func diagnosticQuote(key: String, errorDescription: String?) -> QuoteDisplayModel {
-    QuoteDisplayModel(
+  private static func diagnosticQuote(
+    key: String,
+    cacheState: QuoteWidgetCacheState,
+    errorDescription: String?
+  ) -> QuoteDisplayModel {
+    let message: (String, String) = switch cacheState {
+    case .ready, .noQuotes:
+      ("No quotes yet.", "Add a quote in Dogeared, then open the app to refresh this widget.")
+    case .setupRequired:
+      ("Set up your Dogeared library.", "Open Dogeared to choose or create your library.")
+    case .libraryUnavailable:
+      ("Library unavailable.", errorDescription ?? "Open Dogeared to reconnect or recover your library.")
+    }
+    return QuoteDisplayModel(
       noteId: "diagnostic",
       key: key,
-      quoteText: "Widget cache unavailable.",
-      attributionText: errorDescription ?? "No cached quote data was loaded."
+      quoteText: message.0,
+      attributionText: message.1
     )
   }
 }

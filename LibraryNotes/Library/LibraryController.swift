@@ -5,6 +5,7 @@ import Foundation
 import LibraryNotesCore
 import os
 import UIKit
+import WidgetKit
 
 @MainActor
 protocol LibraryDocument: AnyObject, Sendable {
@@ -89,12 +90,155 @@ enum LibraryMoveDestination {
   case existing
 }
 
+@MainActor
+protocol LibraryWidgetProjectionManaging: AnyObject {
+  func activate(database: NoteDatabase, sourceIdentifier: String, sessionGeneration: UUID)
+  func refresh()
+  func showSetupRequired()
+  func showLibraryUnavailable()
+  func stop()
+}
+
+@MainActor
+private final class LiveLibraryWidgetProjectionManager: LibraryWidgetProjectionManaging {
+  private let store: QuoteWidgetStore
+  private let reloadTimelines: () -> Void
+  private var database: NoteDatabase?
+  private var sourceIdentifier: String?
+  private var sessionGeneration: UUID?
+  private var activePublicationSource: QuoteWidgetCacheSource?
+  private var databaseSubscription: AnyCancellable?
+  private var foregroundSubscription: AnyCancellable?
+  private var publicationTask: Task<Void, Never>?
+
+  init(
+    store: QuoteWidgetStore = QuoteWidgetStore(),
+    reloadTimelines: @escaping () -> Void = {
+      WidgetCenter.shared.reloadTimelines(ofKind: "QuoteOfTheDayWidget")
+    }
+  ) {
+    self.store = store
+    self.reloadTimelines = reloadTimelines
+  }
+
+  func activate(database: NoteDatabase, sourceIdentifier: String, sessionGeneration: UUID) {
+    guard self.sessionGeneration != sessionGeneration else { return }
+    stopSubscriptions()
+    self.database = database
+    self.sourceIdentifier = sourceIdentifier
+    self.sessionGeneration = sessionGeneration
+
+    let source = makePublicationSource()
+    activePublicationSource = source
+    do {
+      if try store.activate(source: source) {
+        reloadTimelines()
+      }
+    } catch {
+      Logger.shared.error("Could not activate the quote widget projection: \(error)")
+    }
+
+    databaseSubscription = database.notesDidChange
+      .debounce(for: .milliseconds(750), scheduler: RunLoop.main)
+      .sink { [weak self] in self?.refresh() }
+    foregroundSubscription = NotificationCenter.default
+      .publisher(for: UIApplication.willEnterForegroundNotification)
+      .sink { [weak self] _ in self?.refresh() }
+    refresh()
+  }
+
+  func refresh() {
+    guard let database, sourceIdentifier != nil, sessionGeneration != nil else { return }
+    guard !NativeLibraryTransferCoordinator.blocksWidgetPublication(for: database) else { return }
+    publicationTask?.cancel()
+    let source = makePublicationSource()
+    activePublicationSource = source
+    do {
+      _ = try store.activate(source: source)
+    } catch {
+      Logger.shared.error("Could not prepare the quote widget projection: \(error)")
+      return
+    }
+    publicationTask = Task { [weak self, database, source] in
+      guard let self else { return }
+      do {
+        let publication = try await QuoteWidgetPublisher(store: store).publish(from: database, source: source)
+        if publication.didChange {
+          reloadTimelines()
+        }
+        guard !Task.isCancelled, activePublicationSource == source else { return }
+        Logger.shared.info(
+          "Published Quote of the Day cache: quotes=\(publication.quoteCount), covers=\(publication.coverCount)"
+        )
+      } catch QuoteWidgetStoreError.stalePublicationGeneration {
+        // A newer refresh or library session superseded this publication.
+      } catch {
+        Logger.shared.error("Could not refresh the quote widget projection: \(error)")
+      }
+    }
+  }
+
+  func showSetupRequired() {
+    show(state: .setupRequired)
+  }
+
+  func showLibraryUnavailable() {
+    show(state: .libraryUnavailable)
+  }
+
+  func stop() {
+    stopSubscriptions()
+    database = nil
+    sourceIdentifier = nil
+    sessionGeneration = nil
+    activePublicationSource = nil
+  }
+
+  private func show(state: QuoteWidgetCacheState) {
+    stop()
+    do {
+      try store.invalidate(state: state)
+      reloadTimelines()
+    } catch {
+      Logger.shared.error("Could not update the quote widget state: \(error)")
+    }
+  }
+
+  private func makePublicationSource() -> QuoteWidgetCacheSource {
+    QuoteWidgetCacheSource(
+      identifier: sourceIdentifier!,
+      generation: UUID(),
+      displayName: "Dogeared"
+    )
+  }
+
+  private func stopSubscriptions() {
+    databaseSubscription?.cancel()
+    databaseSubscription = nil
+    foregroundSubscription?.cancel()
+    foregroundSubscription = nil
+    publicationTask?.cancel()
+    publicationTask = nil
+  }
+}
+
+@MainActor
+final class NoOpLibraryWidgetProjectionManager: LibraryWidgetProjectionManaging {
+  func activate(database: NoteDatabase, sourceIdentifier: String, sessionGeneration: UUID) {}
+  func refresh() {}
+  func showSetupRequired() {}
+  func showLibraryUnavailable() {}
+  func stop() {}
+}
+
 /// Manages discovery, setup, and the single library used by the application.
 @MainActor
 final class LibraryController {
   typealias DocumentOpener = @MainActor (URL, String) async throws -> any LibraryDocument
 
-  @Published private(set) var state: LibraryOpenState = .idle
+  @Published private(set) var state: LibraryOpenState = .idle {
+    didSet { updateWidgetProjection(for: state) }
+  }
 
   private struct LaunchAttempt {
     let id: UUID
@@ -126,6 +270,7 @@ final class LibraryController {
   private let authorDescription: String
   private let documentOpener: DocumentOpener
   private let starterLibraryURL: () -> URL?
+  private let widgetProjectionManager: any LibraryWidgetProjectionManaging
 
   private var launchAttempt: LaunchAttempt?
   private var initializationAttempt: InitializationAttempt?
@@ -143,6 +288,7 @@ final class LibraryController {
     candidateHistoryStore: any LibraryCandidateHistoryStoring,
     authorDescription: String,
     starterLibraryURL: @escaping () -> URL?,
+    widgetProjectionManager: any LibraryWidgetProjectionManaging = NoOpLibraryWidgetProjectionManager(),
     documentOpener: @escaping DocumentOpener
   ) {
     self.selectionStore = selectionStore
@@ -160,6 +306,7 @@ final class LibraryController {
     self.candidateHistoryStore = candidateHistoryStore
     self.authorDescription = authorDescription
     self.starterLibraryURL = starterLibraryURL
+    self.widgetProjectionManager = widgetProjectionManager
     self.documentOpener = documentOpener
   }
 
@@ -209,6 +356,7 @@ final class LibraryController {
       candidateHistoryStore: candidateHistoryStore,
       authorDescription: authorDescription,
       starterLibraryURL: { Bundle.main.url(forResource: "library", withExtension: "libnotes") },
+      widgetProjectionManager: LiveLibraryWidgetProjectionManager(),
       documentOpener: documentOpener
     )
   }
@@ -358,6 +506,7 @@ final class LibraryController {
         _ = await tearDown()
         throw error
       }
+      activateWidgetProjection(for: session)
       setupCoordinator.complete(operation)
 
       if sourceURLs.count > 1 {
@@ -367,6 +516,7 @@ final class LibraryController {
           _ = try await coordinator.commit(preparation)
         }
       }
+      widgetProjectionManager.refresh()
       return session
     } catch {
       if let activeLibrary {
@@ -403,6 +553,7 @@ final class LibraryController {
     )
     self.activeLibrary = ActiveLibrary(document: activeLibrary.document, session: session)
     state = .ready(session)
+    widgetProjectionManager.refresh()
     return result
   }
 
@@ -410,6 +561,10 @@ final class LibraryController {
     guard let activeLibrary else { throw LibraryControllerError.setupNotAvailable }
     try UIApplication.shared.commitPendingLibraryEdits(for: activeLibrary.session.database)
     try await activeLibrary.session.database.flush()
+  }
+
+  func refreshWidgetProjection() {
+    widgetProjectionManager.refresh()
   }
 
   func inspectICloudMoveDestination() async throws -> LibraryMoveDestination {
@@ -575,6 +730,7 @@ final class LibraryController {
           )
         )
         try selectionStore.save(resumedSelection)
+        activateWidgetProjection(for: session)
         setupCoordinator.complete(operation)
         return session
       } catch {
@@ -623,6 +779,7 @@ final class LibraryController {
           _ = await tearDown()
           throw error
         }
+        activateWidgetProjection(for: session)
         return session
       }
       state = .setupRequired(LibrarySetupContext(
@@ -809,6 +966,7 @@ final class LibraryController {
         _ = await tearDown()
         throw error
       }
+      activateWidgetProjection(for: session)
       moveToLocalCoordinator.complete(operation)
       return session
     } catch {
@@ -848,6 +1006,7 @@ final class LibraryController {
         _ = await tearDown()
         throw error
       }
+      activateWidgetProjection(for: session)
       moveCoordinator.complete(operation)
       return session
     } catch {
@@ -1012,6 +1171,48 @@ final class LibraryController {
       candidates: setupCandidates(additional: additionalCandidateURLs)
     ))
     throw error
+  }
+
+  private func updateWidgetProjection(for state: LibraryOpenState) {
+    switch state {
+    case .ready(let session), .moveFailed(let session, _):
+      guard hasPersistedSelection(for: session) else { return }
+      activateWidgetProjection(for: session)
+    case .setupRequired:
+      widgetProjectionManager.showSetupRequired()
+    case .recoveryRequired:
+      widgetProjectionManager.showLibraryUnavailable()
+    case .idle:
+      widgetProjectionManager.stop()
+    case .discoveringCloud, .downloadingCloud, .opening, .initializing, .movingToICloud, .movingToLocal:
+      break
+    }
+  }
+
+  private func activateWidgetProjection(for session: LibrarySession) {
+    widgetProjectionManager.activate(
+      database: session.database,
+      sourceIdentifier: widgetSourceIdentifier(for: session.location),
+      sessionGeneration: session.generation
+    )
+  }
+
+  private func hasPersistedSelection(for session: LibrarySession) -> Bool {
+    do {
+      guard let selection = try selectionStore.load() else { return false }
+      return selection.isSetupComplete && selection.location == session.location
+    } catch {
+      return false
+    }
+  }
+
+  private func widgetSourceIdentifier(for location: LibraryStorageLocation) -> String {
+    switch location {
+    case .local:
+      "default-library:local"
+    case .iCloud:
+      "default-library:iCloud:\((try? discoveryService.currentICloudIdentityTokenData())?.base64EncodedString() ?? "unavailable")"
+    }
   }
 }
 

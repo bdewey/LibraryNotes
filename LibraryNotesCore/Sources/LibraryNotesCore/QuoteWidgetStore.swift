@@ -3,16 +3,50 @@
 import Foundation
 import GRDB
 
-/// The app-group database that projects the preferred library for the quote widget.
+public struct QuoteWidgetCacheSource: Equatable, Sendable {
+  public let identifier: String
+  public let generation: UUID
+  public let displayName: String
+
+  public init(identifier: String, generation: UUID, displayName: String) {
+    self.identifier = identifier
+    self.generation = generation
+    self.displayName = displayName
+  }
+}
+
+public enum QuoteWidgetCacheState: String, Sendable {
+  case ready
+  case noQuotes
+  case setupRequired
+  case libraryUnavailable
+}
+
+public struct QuoteWidgetCacheSnapshot: Equatable, Sendable {
+  public let state: QuoteWidgetCacheState
+  public let sourceLibraryDisplayName: String?
+  public let candidates: [QuoteWidgetCandidate]
+
+  public init(
+    state: QuoteWidgetCacheState,
+    sourceLibraryDisplayName: String?,
+    candidates: [QuoteWidgetCandidate]
+  ) {
+    self.state = state
+    self.sourceLibraryDisplayName = sourceLibraryDisplayName
+    self.candidates = candidates
+  }
+}
+
+/// The app-group database that projects the active library for the quote widget.
 ///
 /// This database is intentionally separate from the user's `.libnotes` document.
 /// The app refreshes it as a single transaction, while the widget reads only the
 /// quote rows needed for its timeline.
-public struct QuoteWidgetStore {
+public struct QuoteWidgetStore: @unchecked Sendable {
   public static let appGroupIdentifier = "group.org.brians-brain.grail-diary"
   public static let databaseFileName = "QuoteOfTheDay.sqlite"
   public static let preferredLibraryBookmarkDataKey = "preferredLibraryBookmarkData"
-  public static let preferredLibraryDisplayNameKey = "preferredLibraryDisplayName"
 
   private let fileManager: FileManager
   private let appGroupIdentifier: String
@@ -32,66 +66,102 @@ public struct QuoteWidgetStore {
     containerURL?.appendingPathComponent(Self.databaseFileName, isDirectory: false)
   }
 
-  public func replaceQuotes(
-    sourceLibraryDisplayName: String,
-    cacheTimestamp: Date,
-    candidates: [QuoteWidgetCandidate]
-  ) throws {
-    guard let databaseURL else {
-      throw QuoteWidgetStoreError.missingAppGroupContainer(appGroupIdentifier)
-    }
-    try fileManager.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-    let databaseQueue = try DatabaseQueue(path: databaseURL.path)
-    try databaseQueue.write { database in
+  /// Selects the source allowed to publish this generation's projection.
+  ///
+  /// Existing candidates and manual selection state survive a new generation of
+  /// the same source. Changing sources invalidates both immediately.
+  @discardableResult
+  public func activate(source: QuoteWidgetCacheSource) throws -> Bool {
+    let databaseQueue = try writableDatabaseQueue()
+    return try databaseQueue.write { database in
       try createSchema(in: database)
-      try database.execute(sql: "DELETE FROM quoteWidgetMetadata")
-      try database.execute(
-        sql: """
-        INSERT INTO quoteWidgetMetadata (schemaVersion, sourceLibraryDisplayName, cacheTimestamp)
-        VALUES (?, ?, ?)
-        """,
-        arguments: [QuoteWidgetDatabaseSchema.currentVersion, sourceLibraryDisplayName, cacheTimestamp]
+      let metadata = try readMetadata(in: database)
+      let isSourceReplacement = metadata.map { $0.sourceIdentifier != source.identifier } ?? false
+      if isSourceReplacement {
+        try database.execute(sql: "DELETE FROM quoteWidgetCandidate")
+        try database.execute(sql: "DELETE FROM quoteWidgetManualAdvance")
+      }
+      let retainedState = if isSourceReplacement {
+        QuoteWidgetCacheState.libraryUnavailable
+      } else {
+        metadata?.state ?? .libraryUnavailable
+      }
+      try writeMetadata(
+        source: source,
+        state: retainedState,
+        cacheTimestamp: metadata?.cacheTimestamp ?? .distantPast,
+        in: database
       )
+      return metadata == nil || isSourceReplacement
+    }
+  }
+
+  /// Replaces the projection only when `source` is still the activated generation.
+  /// Returns whether widget-visible content or state changed.
+  @discardableResult
+  public func replaceQuotes(
+    source: QuoteWidgetCacheSource,
+    cacheTimestamp: Date,
+    candidates: [QuoteWidgetCandidate],
+    calendar: Calendar = .current
+  ) throws -> Bool {
+    let candidates = canonicalCandidates(candidates)
+    let databaseQueue = try writableDatabaseQueue()
+    return try databaseQueue.write { database in
+      try createSchema(in: database)
+      guard let metadata = try readMetadata(in: database),
+            metadata.sourceIdentifier == source.identifier,
+            metadata.sourceGeneration == source.generation.uuidString
+      else {
+        throw QuoteWidgetStoreError.stalePublicationGeneration
+      }
+      let state: QuoteWidgetCacheState = candidates.isEmpty ? .noQuotes : .ready
+      let existingCandidates = try readCandidates(in: database, limit: .max)
+      try expireManualAdvances(in: database, date: cacheTimestamp, calendar: calendar)
+      guard existingCandidates != candidates || metadata.state != state || metadata.sourceLibraryDisplayName != source.displayName else {
+        return false
+      }
+      try writeMetadata(source: source, state: state, cacheTimestamp: cacheTimestamp, in: database)
       try database.execute(sql: "DELETE FROM quoteWidgetCandidate")
       for (sortOrder, candidate) in candidates.enumerated() {
         try insert(candidate, sortOrder: sortOrder, into: database)
       }
+      return true
+    }
+  }
+
+  /// Publishes a non-content state and removes any projection that may belong to
+  /// another library or iCloud account.
+  public func invalidate(state: QuoteWidgetCacheState) throws {
+    precondition(state == .setupRequired || state == .libraryUnavailable)
+    let databaseQueue = try writableDatabaseQueue()
+    try databaseQueue.write { database in
+      try createSchema(in: database)
+      try database.execute(sql: "DELETE FROM quoteWidgetCandidate")
       try database.execute(sql: "DELETE FROM quoteWidgetManualAdvance")
+      try writeMetadata(source: nil, state: state, cacheTimestamp: .now, in: database)
+    }
+  }
+
+  public func readSnapshot() throws -> QuoteWidgetCacheSnapshot {
+    let databaseQueue = try readableDatabaseQueue()
+    return try databaseQueue.read { database in
+      let metadata = try readMetadata(in: database)
+      guard let metadata else { throw QuoteWidgetStoreError.missingQuoteData }
+      return try QuoteWidgetCacheSnapshot(
+        state: metadata.state,
+        sourceLibraryDisplayName: metadata.sourceLibraryDisplayName,
+        candidates: readCandidates(in: database, limit: .max)
+      )
     }
   }
 
   public func readCandidates(limit: Int) throws -> [QuoteWidgetCandidate] {
     guard limit > 0 else { return [] }
-    guard let databaseURL else {
-      throw QuoteWidgetStoreError.missingAppGroupContainer(appGroupIdentifier)
-    }
-    guard fileManager.fileExists(atPath: databaseURL.path) else {
-      throw QuoteWidgetStoreError.missingDatabase(databaseURL)
-    }
-    let databaseQueue = try DatabaseQueue(path: databaseURL.path, configuration: readOnlyConfiguration)
+    let databaseQueue = try readableDatabaseQueue()
     return try databaseQueue.read { database in
-      let metadata = try Row.fetchOne(
-        database,
-        sql: "SELECT schemaVersion FROM quoteWidgetMetadata LIMIT 1"
-      )
-      guard let metadata else {
-        throw QuoteWidgetStoreError.missingQuoteData
-      }
-      let schemaVersion: Int = metadata["schemaVersion"]
-      guard QuoteWidgetDatabaseSchema.supportedVersions.contains(schemaVersion) else {
-        throw QuoteWidgetStoreError.unsupportedSchemaVersion(schemaVersion)
-      }
-      let rows = try Row.fetchAll(
-        database,
-        sql: """
-        SELECT noteId, quoteKey, quoteText, attributionText, sourceTitle, thumbnailImage, selectedText, tags
-        FROM quoteWidgetCandidate
-        ORDER BY thumbnailImage IS NULL, sortOrder
-        LIMIT ?
-        """,
-        arguments: [limit]
-      )
-      return try rows.map(QuoteWidgetCandidate.init(row:))
+      try validateSchema(in: database)
+      return try readCandidates(in: database, limit: limit)
     }
   }
 
@@ -169,15 +239,7 @@ public struct QuoteWidgetStore {
     }
   }
 
-  public func writePreferredLibraryBookmark(for url: URL, displayName: String) throws {
-    guard let userDefaults = UserDefaults(suiteName: appGroupIdentifier) else {
-      throw QuoteWidgetStoreError.missingAppGroupUserDefaults(appGroupIdentifier)
-    }
-    let bookmarkData = try url.bookmarkData()
-    userDefaults.set(bookmarkData, forKey: Self.preferredLibraryBookmarkDataKey)
-    userDefaults.set(displayName, forKey: Self.preferredLibraryDisplayNameKey)
-  }
-
+  /// Reads the former preferred-library bookmark as a first-run adoption hint.
   public func preferredLibraryBookmarkData() throws -> Data {
     guard let userDefaults = UserDefaults(suiteName: appGroupIdentifier) else {
       throw QuoteWidgetStoreError.missingAppGroupUserDefaults(appGroupIdentifier)
@@ -186,16 +248,6 @@ public struct QuoteWidgetStore {
       throw QuoteWidgetStoreError.missingPreferredLibraryBookmark
     }
     return bookmarkData
-  }
-
-  public func preferredLibraryDisplayName() throws -> String {
-    guard let userDefaults = UserDefaults(suiteName: appGroupIdentifier) else {
-      throw QuoteWidgetStoreError.missingAppGroupUserDefaults(appGroupIdentifier)
-    }
-    guard let displayName = userDefaults.string(forKey: Self.preferredLibraryDisplayNameKey) else {
-      throw QuoteWidgetStoreError.missingPreferredLibraryDisplayName
-    }
-    return displayName
   }
 
   private var containerURL: URL? {
@@ -208,14 +260,36 @@ public struct QuoteWidgetStore {
     return configuration
   }
 
+  private func writableDatabaseQueue() throws -> DatabaseQueue {
+    guard let databaseURL else {
+      throw QuoteWidgetStoreError.missingAppGroupContainer(appGroupIdentifier)
+    }
+    try fileManager.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    return try DatabaseQueue(path: databaseURL.path)
+  }
+
+  private func readableDatabaseQueue() throws -> DatabaseQueue {
+    guard let databaseURL else {
+      throw QuoteWidgetStoreError.missingAppGroupContainer(appGroupIdentifier)
+    }
+    guard fileManager.fileExists(atPath: databaseURL.path) else {
+      throw QuoteWidgetStoreError.missingDatabase(databaseURL)
+    }
+    return try DatabaseQueue(path: databaseURL.path, configuration: readOnlyConfiguration)
+  }
+
   private func createSchema(in database: Database) throws {
     try database.execute(sql: """
     CREATE TABLE IF NOT EXISTS quoteWidgetMetadata (
       schemaVersion INTEGER NOT NULL,
       sourceLibraryDisplayName TEXT NOT NULL,
-      cacheTimestamp REAL NOT NULL
+      cacheTimestamp REAL NOT NULL,
+      sourceIdentifier TEXT,
+      sourceGeneration TEXT,
+      cacheState TEXT NOT NULL DEFAULT 'ready'
     )
     """)
+    try migrateMetadataSchema(in: database)
     try database.execute(sql: """
     CREATE TABLE IF NOT EXISTS quoteWidgetCandidate (
       noteId TEXT NOT NULL,
@@ -231,6 +305,20 @@ public struct QuoteWidgetStore {
     )
     """)
     try migrateManualAdvanceSchema(in: database)
+  }
+
+  private func migrateMetadataSchema(in database: Database) throws {
+    let columnNames = try Row.fetchAll(database, sql: "PRAGMA table_info(quoteWidgetMetadata)")
+      .map { row in row["name"] as String }
+    if !columnNames.contains("sourceIdentifier") {
+      try database.execute(sql: "ALTER TABLE quoteWidgetMetadata ADD COLUMN sourceIdentifier TEXT")
+    }
+    if !columnNames.contains("sourceGeneration") {
+      try database.execute(sql: "ALTER TABLE quoteWidgetMetadata ADD COLUMN sourceGeneration TEXT")
+    }
+    if !columnNames.contains("cacheState") {
+      try database.execute(sql: "ALTER TABLE quoteWidgetMetadata ADD COLUMN cacheState TEXT NOT NULL DEFAULT 'ready'")
+    }
   }
 
   private func migrateManualAdvanceSchema(in database: Database) throws {
@@ -264,6 +352,91 @@ public struct QuoteWidgetStore {
     }
   }
 
+  private struct Metadata {
+    let sourceLibraryDisplayName: String?
+    let cacheTimestamp: Date
+    let sourceIdentifier: String?
+    let sourceGeneration: String?
+    let state: QuoteWidgetCacheState
+  }
+
+  private func readMetadata(in database: Database) throws -> Metadata? {
+    guard try database.tableExists("quoteWidgetMetadata") else { return nil }
+    let columns = try Row.fetchAll(database, sql: "PRAGMA table_info(quoteWidgetMetadata)")
+      .map { row in row["name"] as String }
+    guard let row = try Row.fetchOne(database, sql: "SELECT * FROM quoteWidgetMetadata LIMIT 1") else { return nil }
+    let schemaVersion: Int = row["schemaVersion"]
+    guard QuoteWidgetDatabaseSchema.supportedVersions.contains(schemaVersion) else {
+      throw QuoteWidgetStoreError.unsupportedSchemaVersion(schemaVersion)
+    }
+    let state = columns.contains("cacheState")
+      ? QuoteWidgetCacheState(rawValue: row["cacheState"] as String) ?? .libraryUnavailable
+      : .ready
+    return Metadata(
+      sourceLibraryDisplayName: row["sourceLibraryDisplayName"],
+      cacheTimestamp: row["cacheTimestamp"],
+      sourceIdentifier: columns.contains("sourceIdentifier") ? row["sourceIdentifier"] : nil,
+      sourceGeneration: columns.contains("sourceGeneration") ? row["sourceGeneration"] : nil,
+      state: state
+    )
+  }
+
+  private func writeMetadata(
+    source: QuoteWidgetCacheSource?,
+    state: QuoteWidgetCacheState,
+    cacheTimestamp: Date,
+    in database: Database
+  ) throws {
+    try database.execute(sql: "DELETE FROM quoteWidgetMetadata")
+    try database.execute(
+      sql: """
+      INSERT INTO quoteWidgetMetadata
+      (schemaVersion, sourceLibraryDisplayName, cacheTimestamp, sourceIdentifier, sourceGeneration, cacheState)
+      VALUES (?, ?, ?, ?, ?, ?)
+      """,
+      arguments: [
+        QuoteWidgetDatabaseSchema.currentVersion,
+        source?.displayName ?? "Dogeared",
+        cacheTimestamp,
+        source?.identifier,
+        source?.generation.uuidString,
+        state.rawValue,
+      ]
+    )
+  }
+
+  private func readCandidates(in database: Database, limit: Int) throws -> [QuoteWidgetCandidate] {
+    let rows = try Row.fetchAll(
+      database,
+      sql: """
+      SELECT noteId, quoteKey, quoteText, attributionText, sourceTitle, thumbnailImage, selectedText, tags
+      FROM quoteWidgetCandidate
+      ORDER BY thumbnailImage IS NULL, sortOrder
+      LIMIT ?
+      """,
+      arguments: [limit]
+    )
+    return try rows.map(QuoteWidgetCandidate.init(row:))
+  }
+
+  private func canonicalCandidates(_ candidates: [QuoteWidgetCandidate]) -> [QuoteWidgetCandidate] {
+    candidates.sorted { lhs, rhs in
+      if (lhs.thumbnailImage != nil) != (rhs.thumbnailImage != nil) {
+        return lhs.thumbnailImage != nil
+      }
+      return (lhs.noteId, lhs.quoteKey) < (rhs.noteId, rhs.quoteKey)
+    }
+  }
+
+  private func expireManualAdvances(in database: Database, date: Date, calendar: Calendar) throws {
+    for schedule in [QuoteWidgetRotationSchedule.daily, .hourly] {
+      try database.execute(
+        sql: "DELETE FROM quoteWidgetManualAdvance WHERE schedule = ? AND slotIdentifier != ?",
+        arguments: [schedule.rawValue, schedule.slotIdentifier(for: date, calendar: calendar)]
+      )
+    }
+  }
+
   private func insert(_ candidate: QuoteWidgetCandidate, sortOrder: Int, into database: Database) throws {
     let tags = try JSONEncoder().encode(candidate.tags)
     let arguments: [(any DatabaseValueConvertible)?] = [
@@ -289,7 +462,7 @@ public struct QuoteWidgetStore {
 }
 
 private enum QuoteWidgetDatabaseSchema {
-  static let currentVersion = 3
+  static let currentVersion = 4
   static let supportedVersions = 1 ... currentVersion
 }
 
@@ -315,7 +488,7 @@ public enum QuoteWidgetStoreError: LocalizedError, Equatable {
   case missingDatabase(URL)
   case missingQuoteData
   case missingPreferredLibraryBookmark
-  case missingPreferredLibraryDisplayName
+  case stalePublicationGeneration
   case unsupportedSchemaVersion(Int)
 
   public var errorDescription: String? {
@@ -330,8 +503,8 @@ public enum QuoteWidgetStoreError: LocalizedError, Equatable {
       "The quote widget database does not contain any published quotes."
     case .missingPreferredLibraryBookmark:
       "No preferred library bookmark has been saved."
-    case .missingPreferredLibraryDisplayName:
-      "No preferred library display name has been saved."
+    case .stalePublicationGeneration:
+      "A newer library session replaced this widget publication."
     case .unsupportedSchemaVersion(let version):
       "Quote widget database schema version \(version) is not supported."
     }

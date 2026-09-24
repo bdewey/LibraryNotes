@@ -12,7 +12,6 @@ import SafariServices
 import SnapKit
 import UIKit
 import UniformTypeIdentifiers
-import WidgetKit
 import ZIPFoundation
 
 /// Implements a filterable list of documents in an interactive notebook.
@@ -564,7 +563,6 @@ extension DocumentListViewController {
       reviewAction,
       quotesAction,
       librarySettingsAction,
-      makePreferredLibraryAction,
       exportMenu,
       importLibraryThingAction,
       sendFeedbackAction,
@@ -614,40 +612,6 @@ extension DocumentListViewController {
     UIAction(title: "Random Quotes", image: UIImage(systemName: "text.quote")) { [weak self] _ in
       self?.showRandomQuotes()
     }
-  }
-
-  private var makePreferredLibraryAction: UIAction {
-    UIAction(title: "Make Preferred Library", image: UIImage(systemName: "star")) { [weak self] _ in
-      self?.makePreferredLibrary()
-    }
-  }
-
-  private func makePreferredLibrary() {
-    Task {
-      do {
-        let stats = try await publishPreferredLibraryForQuoteWidget()
-        let title = database.fileURL.deletingPathExtension().lastPathComponent
-        showAlert(
-          title: "Preferred Library Set",
-          message: "\(title) will be used for Quote of the Day. Cached \(stats.quoteCount) quotes and \(stats.coverCount) covers."
-        )
-      } catch {
-        Logger.shared.error("Error setting preferred library: \(error)")
-        showAlert(message: "Could not make this the preferred library: \(error.localizedDescription)")
-      }
-    }
-  }
-
-  private func publishPreferredLibraryForQuoteWidget() async throws -> QuoteWidgetPublication {
-    let store = QuoteWidgetStore()
-    let publication = try await QuoteWidgetPublisher(store: store).publish(from: database)
-    let databaseByteCount = try publication.databaseURL.map { try Data(contentsOf: $0).count } ?? 0
-    try store.writePreferredLibraryBookmark(for: database.fileURL, displayName: publication.sourceLibraryDisplayName)
-    WidgetCenter.shared.reloadTimelines(ofKind: "QuoteOfTheDayWidget")
-    Logger.shared.info(
-      "Published Quote of the Day database for \(publication.sourceLibraryDisplayName, privacy: .public): quotes=\(publication.quoteCount), covers=\(publication.coverCount), firstCoverBytes=\(publication.firstCoverByteCount), databaseBytes=\(databaseByteCount), databaseURL=\(publication.databaseURL?.path ?? "nil", privacy: .public)"
-    )
-    return publication
   }
 
   @objc func showRandomQuotes() {
@@ -929,6 +893,7 @@ extension DocumentListViewController: BookImporterViewControllerDelegate {
   }
 
   func bookImporterDidFinishImporting(_ bookImporter: BookImporterViewController) {
+    (UIApplication.shared.delegate as? AppDelegate)?.libraryController.refreshWidgetProjection()
     progressView?.progress = 1
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
       self.progressView = nil

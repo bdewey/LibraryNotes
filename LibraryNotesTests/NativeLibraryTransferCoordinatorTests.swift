@@ -123,6 +123,7 @@ final class NativeLibraryTransferCoordinatorTests: XCTestCase {
     }
 
     XCTAssertTrue(coordinator.hasPendingSave)
+    XCTAssertTrue(NativeLibraryTransferCoordinator.blocksWidgetPublication(for: destination))
     XCTAssertEqual(destination.noteCount, 1)
     XCTAssertEqual(try destination.note(noteIdentifier: sourceID), .simpleTest)
     let recoveryURL = try XCTUnwrap(retainedRecoveryURL)
@@ -143,6 +144,7 @@ final class NativeLibraryTransferCoordinatorTests: XCTestCase {
     XCTAssertEqual(result.report.addedNoteCount, 1)
     XCTAssertEqual(destination.noteCount, 1)
     XCTAssertFalse(coordinator.hasPendingSave)
+    XCTAssertFalse(NativeLibraryTransferCoordinator.blocksWidgetPublication(for: destination))
   }
 
   func testFullExportCommitsPendingEditsAndReopensWithArbitraryAssets() async throws {

@@ -6,6 +6,75 @@ import XCTest
 
 @MainActor
 final class LibraryControllerTests: XCTestCase {
+  func testOpeningLibraryActivatesWidgetProjectionAndExplicitRefresh() async throws {
+    let expectedURL = URL(fileURLWithPath: "/tmp/widget-projection.libnotes")
+    let document = try FakeLibraryDocument(fileURL: expectedURL)
+    let projection = TestLibraryWidgetProjectionManager()
+    let controller = LibraryController(
+      selectionStore: InMemoryLibrarySelectionStore(
+        selection: LibrarySelection(location: .local, isSetupComplete: true)
+      ),
+      locationResolver: testResolver(url: expectedURL),
+      discoveryService: testDiscoveryService(),
+      setupCoordinator: TestLibrarySetupCoordinator(),
+      candidateHistoryStore: TestCandidateHistoryStore(),
+      authorDescription: "test",
+      starterLibraryURL: { nil },
+      widgetProjectionManager: projection,
+      documentOpener: { _, _ in document }
+    )
+
+    let session = try await controller.openSelectedLibrary()
+    controller.refreshWidgetProjection()
+
+    XCTAssertTrue(projection.activatedDatabase === session.database)
+    XCTAssertEqual(projection.sourceIdentifier, "default-library:local")
+    XCTAssertEqual(projection.sessionGeneration, session.generation)
+    XCTAssertEqual(projection.refreshCount, 1)
+  }
+
+  func testSetupAndRecoveryPublishWidgetMessages() async {
+    let setupProjection = TestLibraryWidgetProjectionManager()
+    let setupController = LibraryController(
+      selectionStore: InMemoryLibrarySelectionStore(selection: nil),
+      locationResolver: LibraryLocationResolver(
+        applicationSupportDirectory: { URL(fileURLWithPath: "/local") },
+        ubiquityContainerURL: { _ in nil }
+      ),
+      discoveryService: testDiscoveryService(),
+      setupCoordinator: TestLibrarySetupCoordinator(),
+      candidateHistoryStore: TestCandidateHistoryStore(),
+      authorDescription: "test",
+      starterLibraryURL: { nil },
+      widgetProjectionManager: setupProjection,
+      documentOpener: { _, _ in throw TestError.couldNotOpenDatabase }
+    )
+    _ = try? await setupController.openSelectedLibrary()
+    XCTAssertEqual(setupProjection.setupRequiredCount, 1)
+
+    let recoveryProjection = TestLibraryWidgetProjectionManager()
+    let recoveryController = LibraryController(
+      selectionStore: InMemoryLibrarySelectionStore(
+        selection: LibrarySelection(location: .local, isSetupComplete: true)
+      ),
+      locationResolver: testResolver(url: URL(fileURLWithPath: "/tmp/missing-widget-library.libnotes")),
+      discoveryService: LibraryDiscoveryService(
+        fileExists: { _ in false },
+        discoverCloud: { url, _, _ in LibraryCloudDiscovery(canonicalURL: url, duplicateURLs: []) },
+        currentICloudIdentityTokenData: { Data([1]) },
+        legacyCandidateURLs: { [] }
+      ),
+      setupCoordinator: TestLibrarySetupCoordinator(),
+      candidateHistoryStore: TestCandidateHistoryStore(),
+      authorDescription: "test",
+      starterLibraryURL: { nil },
+      widgetProjectionManager: recoveryProjection,
+      documentOpener: { _, _ in throw TestError.couldNotOpenDatabase }
+    )
+    _ = try? await recoveryController.openSelectedLibrary()
+    XCTAssertEqual(recoveryProjection.libraryUnavailableCount, 1)
+  }
+
   func testCatalystLibrarySettingsCommandTargetsNotebookRoute() throws {
     let command = AppDelegate.librarySettingsCommand
     let databaseURL = FileManager.default.temporaryDirectory
@@ -846,6 +915,39 @@ private final class TestCandidateHistoryStore: LibraryCandidateHistoryStoring {
   func contains(_ identifier: String) -> Bool { identifiers.contains(identifier) }
 
   func markHandled(_ identifier: String) { identifiers.insert(identifier) }
+}
+
+@MainActor
+private final class TestLibraryWidgetProjectionManager: LibraryWidgetProjectionManaging {
+  private(set) var activatedDatabase: NoteDatabase?
+  private(set) var sourceIdentifier: String?
+  private(set) var sessionGeneration: UUID?
+  private(set) var refreshCount = 0
+  private(set) var setupRequiredCount = 0
+  private(set) var libraryUnavailableCount = 0
+  private(set) var stopCount = 0
+
+  func activate(database: NoteDatabase, sourceIdentifier: String, sessionGeneration: UUID) {
+    activatedDatabase = database
+    self.sourceIdentifier = sourceIdentifier
+    self.sessionGeneration = sessionGeneration
+  }
+
+  func refresh() {
+    refreshCount += 1
+  }
+
+  func showSetupRequired() {
+    setupRequiredCount += 1
+  }
+
+  func showLibraryUnavailable() {
+    libraryUnavailableCount += 1
+  }
+
+  func stop() {
+    stopCount += 1
+  }
 }
 
 @MainActor

@@ -214,6 +214,10 @@ final class NativeLibraryTransferCoordinator {
     let result: NativeLibraryImportResult
   }
 
+  private struct WeakDatabase {
+    weak var value: NoteDatabase?
+  }
+
   private let database: NoteDatabase
   private let commitPendingEdits: CommitPendingEdits
   private let fileManager: FileManager
@@ -223,6 +227,7 @@ final class NativeLibraryTransferCoordinator {
   private var isPerformingCommit = false
   private var pendingSave: PendingSave?
   private static var activeDatabaseIdentifiers = Set<ObjectIdentifier>()
+  private static var pendingSaveDatabases: [ObjectIdentifier: WeakDatabase] = [:]
 
   var hasPendingSave: Bool { pendingSave != nil }
 
@@ -310,10 +315,12 @@ final class NativeLibraryTransferCoordinator {
       try await database.flush()
       _ = try NoteDatabaseSnapshotValidator.validate(url: database.fileURL)
       pendingSave = nil
+      Self.pendingSaveDatabases[ObjectIdentifier(database)] = nil
       finishSuccessfulImport(preparation)
       return result
     } catch {
       pendingSave = PendingSave(preparation: preparation, result: result)
+      Self.pendingSaveDatabases[ObjectIdentifier(database)] = WeakDatabase(value: database)
       throw NativeLibraryImportNotSavedError(
         sourceDisplayName: preparation.sourceDisplayName,
         recoverySnapshotURL: recoverySnapshotURL,
@@ -337,6 +344,7 @@ final class NativeLibraryTransferCoordinator {
       try await database.flush()
       _ = try NoteDatabaseSnapshotValidator.validate(url: database.fileURL)
       self.pendingSave = nil
+      Self.pendingSaveDatabases[ObjectIdentifier(database)] = nil
       finishSuccessfulImport(pendingSave.preparation)
       return pendingSave.result
     } catch {
@@ -391,6 +399,12 @@ final class NativeLibraryTransferCoordinator {
 
   static func endExclusiveOperation(for database: NoteDatabase) {
     activeDatabaseIdentifiers.remove(ObjectIdentifier(database))
+  }
+
+  static func blocksWidgetPublication(for database: NoteDatabase) -> Bool {
+    let identifier = ObjectIdentifier(database)
+    pendingSaveDatabases = pendingSaveDatabases.filter { $0.value.value != nil }
+    return activeDatabaseIdentifiers.contains(identifier) || pendingSaveDatabases[identifier]?.value != nil
   }
 
   private func beginExclusiveOperation() throws {
