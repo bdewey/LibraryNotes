@@ -57,6 +57,69 @@ final class NativeLibraryTransferCoordinatorTests: XCTestCase {
     XCTAssertTrue(FileManager.default.fileExists(atPath: result.recoverySnapshotURL.path))
   }
 
+  func testImportStagesEveryUnresolvedSourceVersionWithoutChangingOriginals() async throws {
+    let directory = try TestDirectory(name: "Versioned Import")
+    addTeardownBlock { directory.remove() }
+    let sourceURL = directory.url.appendingPathComponent("source.libnotes")
+    let firstVersionURL = directory.url.appendingPathComponent("first version.libnotes")
+    let secondVersionURL = directory.url.appendingPathComponent("second version.libnotes")
+    let destinationURL = directory.url.appendingPathComponent("destination.libnotes")
+    let source = try NoteDatabase(fileURL: sourceURL, authorDescription: "source")
+    let originalID = try source.createNote(.simpleTest)
+    try source.save(to: firstVersionURL)
+    try source.save(to: secondVersionURL)
+    let firstVersion = try NoteDatabase(fileURL: firstVersionURL, authorDescription: "first version")
+    let firstID = try firstVersion.createNote(.withChallenges)
+    let secondVersion = try NoteDatabase(fileURL: secondVersionURL, authorDescription: "second version")
+    let secondID = try secondVersion.createNote(.simpleTest)
+    let versionURLs = [sourceURL, firstVersionURL, secondVersionURL]
+    let originalBytes = try versionURLs.map { try Data(contentsOf: $0) }
+    let destination = try NoteDatabase(fileURL: destinationURL, authorDescription: "destination")
+    let coordinator = NativeLibraryTransferCoordinator(
+      database: destination,
+      recoveryRootURL: directory.url.appendingPathComponent("Recovery"),
+      sourceSnapshotter: NativeLibrarySourceSnapshotter(conflictVersionURLs: { url in
+        XCTAssertEqual(url, sourceURL)
+        return [firstVersionURL, secondVersionURL]
+      })
+    )
+
+    let preparation = try coordinator.prepareImport(from: sourceURL)
+    XCTAssertEqual(preparation.sourceSummary.activeNoteCount, 3)
+    let result = try await coordinator.commit(preparation)
+
+    XCTAssertEqual(result.report.addedNoteCount, 3)
+    XCTAssertEqual(try destination.note(noteIdentifier: originalID), .simpleTest)
+    XCTAssertEqual(try destination.note(noteIdentifier: firstID), .withChallenges)
+    XCTAssertEqual(try destination.note(noteIdentifier: secondID), .simpleTest)
+    let bytesAfterImport = try versionURLs.map { try Data(contentsOf: $0) }
+    XCTAssertEqual(bytesAfterImport, originalBytes)
+  }
+
+  func testUnavailableSourceVersionAbortsImportBeforeDestinationChanges() throws {
+    let directory = try TestDirectory(name: "Unavailable Version")
+    addTeardownBlock { directory.remove() }
+    let sourceURL = directory.url.appendingPathComponent("source.libnotes")
+    let destinationURL = directory.url.appendingPathComponent("destination.libnotes")
+    let source = try NoteDatabase(fileURL: sourceURL, authorDescription: "source")
+    _ = try source.createNote(.simpleTest)
+    let sourceBytes = try Data(contentsOf: sourceURL)
+    let destination = try NoteDatabase(fileURL: destinationURL, authorDescription: "destination")
+    let coordinator = NativeLibraryTransferCoordinator(
+      database: destination,
+      recoveryRootURL: directory.url.appendingPathComponent("Recovery"),
+      sourceSnapshotter: NativeLibrarySourceSnapshotter(conflictVersionURLs: { _ in
+        [directory.url.appendingPathComponent("missing version.libnotes")]
+      })
+    )
+
+    XCTAssertThrowsError(try coordinator.prepareImport(from: sourceURL))
+    XCTAssertEqual(destination.noteCount, 0)
+    XCTAssertEqual(try Data(contentsOf: sourceURL), sourceBytes)
+    let stagingURL = directory.url.appendingPathComponent("Recovery/Staging", isDirectory: true)
+    XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: stagingURL.path), [])
+  }
+
   func testDeletionOnlyImportAndRepeatedImportAreReportedTruthfully() async throws {
     let directory = try TestDirectory(name: "Deletion Import")
     addTeardownBlock { directory.remove() }

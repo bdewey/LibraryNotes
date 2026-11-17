@@ -1,0 +1,31 @@
+# Library setup, import, export, and recovery
+
+Dogeared opens one selected library automatically. The iCloud copy is `Documents/dogeared.libnotes` in Dogeared's iCloud Drive container. The local copy is `Application Support/Library/dogeared.libnotes` inside the app container. The selected location stays fixed until a move is explicitly confirmed. Other `.libnotes` and `.kvcrdt` files are import sources, not separate editable libraries.
+
+## Set up or adopt a library
+
+On a new installation, Dogeared looks for the canonical iCloud library. If it finds one, it opens that copy. If it cannot determine whether the cloud copy exists or download its bytes, use **Retry** when iCloud is available; a timeout does not create an empty replacement.
+
+If there is no selected library, the setup screen offers **iCloud Drive** or **On This Device**, a discoverable older library when available, **Choose Library File…**, and **Create New Library**. Choosing an existing file copies its complete native content into the selected location and leaves the source intact. Creating a new library uses the bundled starter content. Preserve older library files until the imported notes, study data, and assets have been checked in Dogeared.
+
+## Import and export
+
+Use **Bulk Import** in the library list, or **File → Import Library…** on Mac, to choose native library files. Each file is inspected and confirmed separately. A native import merges CRDT records by identity, so existing notes can change or be deleted; matching titles with different identities remain separate. Dogeared reports the result for each completed file. Cancelling a later file does not undo files already imported. Opening a `.libnotes` file from Files or Finder leads to this import path and does not change the active library.
+
+Use **Export → Library…** from the library list, or **File → Export Library…** on Mac, for a complete, validated `.libnotes` copy. Keep that export when transferring edits made after adopting an older file: the untouched older file does not acquire later edits. Markdown export is an interchange format and does not retain every native data category.
+
+## Change storage location
+
+Open **Library Settings** from the library list or **File → Library Settings…** on Mac. **Move Library to iCloud** copies a local library to the canonical cloud location. If a cloud library already exists, Dogeared merges both and keeps recovery copies before selecting the verified cloud result. The original local file remains as a recovery copy and is no longer edited. iCloud delivery to other devices is asynchronous; verify the result on the receiving device before retiring any originals.
+
+**Move Library to This Device** copies and verifies the cloud library locally, leaving the cloud file intact. If an older local canonical file exists, this action backs it up under `Application Support/Library/Recovery/Moves to Local` and replaces it; it does not merge the older local file. The backup is not automatically visible in Finder. Export the active library before a move when an accessible, user-held recovery copy is needed.
+
+## Recover an unavailable library
+
+An unavailable, removed, renamed, or account-mismatched selected library enters **Library Unavailable** rather than silently creating a replacement. Use **Retry** after restoring access to the selected file or iCloud account. **Recover from File…** explicitly initializes from a chosen native library; a discovered recovery candidate may also appear as **Recover from _filename_**. Check the source file before choosing it. A numbered iCloud sibling such as `dogeared 2.libnotes` is offered for import into the active library when its content becomes available, while the sibling is retained.
+
+Import and move operations keep private recovery material under `Application Support/Library/Recovery`. Successful import and move history is bounded; unfinished or failed operation material is retained for retry. If an import reports **Import Not Yet Saved**, choose **Retry Save** rather than importing the same file again. An interrupted move is resumed on the next launch when its recorded account still matches. A different iCloud account is never adopted automatically; pending edits are preserved in recovery storage when possible.
+
+## Rollout check
+
+The [phase-one release gates](phase-one-library-implementation-plan.md#11-validation-and-release-gates) require a disposable iCloud test account on an iPhone or iPad and a Catalyst Mac. Use test libraries and retain exports of every source before simulating conflicts, renames, deletion, eviction, account changes, or interrupted moves. Record the source note IDs and representative study, prompt, asset, and Trash data before each scenario, then reopen the selected library and exported recovery copies to compare them afterward. A successful local save or build does not establish that iCloud delivered the same bytes to another device.

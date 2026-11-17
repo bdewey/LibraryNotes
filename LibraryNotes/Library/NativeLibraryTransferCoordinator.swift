@@ -478,11 +478,20 @@ final class NativeLibraryTransferCoordinator {
 /// Creates private, coordinated, validated source snapshots for import and initial adoption.
 @MainActor
 final class NativeLibrarySourceSnapshotter {
-  init(fileManager: FileManager = .default) {
+  typealias ConflictVersionURLs = (URL) -> [URL]
+
+  init(
+    fileManager: FileManager = .default,
+    conflictVersionURLs: @escaping ConflictVersionURLs = {
+      (NSFileVersion.unresolvedConflictVersionsOfItem(at: $0) ?? []).map(\.url)
+    }
+  ) {
     self.fileManager = fileManager
+    self.conflictVersionURLs = conflictVersionURLs
   }
 
   private let fileManager: FileManager
+  private let conflictVersionURLs: ConflictVersionURLs
 
   func captureSourceAndConflicts(_ sourceURL: URL, in directoryURL: URL) throws -> URL {
     let didAccessSecurityScopedResource = sourceURL.startAccessingSecurityScopedResource()
@@ -496,16 +505,15 @@ final class NativeLibrarySourceSnapshotter {
     try coordinatedCopy(from: sourceURL, to: primaryURL)
     _ = try NoteDatabaseSnapshotValidator.validate(url: primaryURL)
 
-    let conflictVersions = NSFileVersion.unresolvedConflictVersionsOfItem(at: sourceURL) ?? []
-    guard !conflictVersions.isEmpty else { return primaryURL }
+    let conflictURLs = conflictVersionURLs(sourceURL)
+    guard !conflictURLs.isEmpty else { return primaryURL }
 
     let stagedDatabase = try NoteDatabase(
       fileURL: primaryURL,
       authorDescription: "Native import conflict staging",
       coordinatesFileAccess: false
     )
-    for (index, version) in conflictVersions.enumerated() {
-      let conflictURL = version.url
+    for (index, conflictURL) in conflictURLs.enumerated() {
       let stagedConflictURL = directoryURL.appendingPathComponent("conflict-\(index).libnotes")
       try coordinatedCopy(from: conflictURL, to: stagedConflictURL)
       _ = try NoteDatabaseSnapshotValidator.validate(url: stagedConflictURL)
