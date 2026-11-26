@@ -28,7 +28,11 @@ struct NoteDatabaseDocumentSaver {
 /// UIKit document wrapper for a Library Notes database.
 @MainActor
 public final class NoteDatabaseDocumentWrapper: Sendable {
-  public init(fileURL: URL, authorDescription: String) async throws {
+  public convenience init(fileURL: URL, authorDescription: String) async throws {
+    try await self.init(fileURL: fileURL, authorDescription: authorDescription, conflictRecoveryDirectory: nil)
+  }
+
+  init(fileURL: URL, authorDescription: String, conflictRecoveryDirectory: URL?) async throws {
     _ = try NoteDatabaseSnapshotValidator.validate(url: fileURL)
     let keyValueDocument = try UIKeyValueDocument(
       fileURL: fileURL,
@@ -41,7 +45,8 @@ public final class NoteDatabaseDocumentWrapper: Sendable {
     let documentSaver = NoteDatabaseDocumentSaver { url, operation in
       await keyValueDocument.save(to: url, for: operation)
     }
-    self.keyValueDocument = keyValueDocument
+    self.conflictRecoveryDirectory = conflictRecoveryDirectory
+    self.document = keyValueDocument
     self.documentSaver = documentSaver
     self.database = NoteDatabase(
       keyValueCRDT: keyValueCRDT,
@@ -58,19 +63,20 @@ public final class NoteDatabaseDocumentWrapper: Sendable {
     keyValueDocument.delegate = self
   }
 
-  private let keyValueDocument: UIKeyValueDocument
+  let document: UIKeyValueDocument
+  private let conflictRecoveryDirectory: URL?
   private let documentSaver: NoteDatabaseDocumentSaver
 
   public let database: NoteDatabase
 
-  public var fileURL: URL { keyValueDocument.fileURL }
+  public var fileURL: URL { document.fileURL }
 
-  public var documentState: UIDocument.State { keyValueDocument.documentState }
+  public var documentState: UIDocument.State { document.documentState }
 
-  public var hasUnsavedChanges: Bool { keyValueDocument.hasUnsavedChanges }
+  public var hasUnsavedChanges: Bool { document.hasUnsavedChanges }
 
   public func close() async -> Bool {
-    await keyValueDocument.close()
+    await document.close()
   }
 
   public func save(to url: URL, for saveOperation: UIDocument.SaveOperation) async throws {
@@ -99,14 +105,10 @@ public final class NoteDatabaseDocumentWrapper: Sendable {
 extension NoteDatabaseDocumentWrapper: UIKeyValueDocumentDelegate {
   public nonisolated func keyValueDocument(_ document: UIKeyValueDocument, willMergeCRDT sourceCRDT: KeyValueDatabase, into destinationCRDT: KeyValueDatabase) {
     do {
-      let documentsDirectoryURL = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-      let mergeDirectoryURL = documentsDirectoryURL.appendingPathComponent("merge-attempts")
-      let creationDate = Date()
-      let unwantedCharacters = CharacterSet(charactersIn: "-:")
-      var uniqifier = ISO8601DateFormatter().string(from: creationDate)
-      uniqifier.removeAll(where: { unwantedCharacters.contains($0.unicodeScalars.first!) })
-
-      let containerURL = mergeDirectoryURL.appendingPathComponent("merge-\(uniqifier)")
+      let mergeDirectoryURL = try conflictRecoveryDirectory ?? FileManager.default
+        .url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        .appendingPathComponent("merge-attempts", isDirectory: true)
+      let containerURL = mergeDirectoryURL.appendingPathComponent("merge-\(UUID().uuidString)", isDirectory: true)
       Logger.shared.info("Making a backup to \(containerURL)")
       try FileManager.default.createDirectory(at: containerURL, withIntermediateDirectories: true)
       let inMemoryURL = containerURL.appendingPathComponent("memory.sqlite")

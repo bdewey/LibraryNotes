@@ -88,8 +88,8 @@ final class SavingTextEditViewController: UIViewController, TextEditViewControll
     textEditViewController.delegate = self
     let observedNoteIdentifier = noteIdentifier
     self.noteVersionCancellable = database.updatedValuesPublisher
-      .filter { scopedKey, _ in scopedKey.scope == observedNoteIdentifier }
       .receive(on: DispatchQueue.main)
+      .filter { scopedKey, _ in scopedKey.scope == observedNoteIdentifier }
       .sink { [weak self] _, _ in
         self?.reloadNoteIfPossible()
       }

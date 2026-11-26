@@ -48,7 +48,9 @@ public final class DocumentTableController: NSObject {
         collectionView.refreshControl = refreshControl
       }
     }
+    // Document reloads publish synchronously from the file-access queue.
     self.changedNoteSubscription = database.updatedValuesPublisher
+      .receive(on: DispatchQueue.main)
       .filter { [coverImageCache] update in
         if update.0.key == NoteDatabaseKey.coverImage.rawValue {
           coverImageCache.invalidate()
@@ -57,7 +59,6 @@ public final class DocumentTableController: NSObject {
         return update.0.key == NoteDatabaseKey.metadata.rawValue
       }
       .map(\.0.scope)
-      .receive(on: DispatchQueue.main)
       .sink { [weak self] noteIdentifier in
         guard let self else { return }
         var snapshot = dataSource.snapshot()

@@ -96,6 +96,7 @@
 		D3FA025226CCDD9F001A5A4C /* TestError.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3FA025126CCDD9F001A5A4C /* TestError.swift */; };
 		D3FA025626CDDD58001A5A4C /* BookEditView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3FA025526CDDD58001A5A4C /* BookEditView.swift */; };
 		D40500000000000000000001 /* DocumentFailureRegressionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40500000000000000000002 /* DocumentFailureRegressionTests.swift */; };
+		D42600000000000000000001 /* DocumentSynchronizationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D42600000000000000000002 /* DocumentSynchronizationTests.swift */; };
 		D40600000000000000000001 /* LibraryLocation.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40600000000000000000011 /* LibraryLocation.swift */; };
 		D40600000000000000000002 /* LibrarySelectionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40600000000000000000012 /* LibrarySelectionStore.swift */; };
 		D40600000000000000000003 /* LibraryController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40600000000000000000013 /* LibraryController.swift */; };
@@ -233,6 +234,7 @@
 		D3C5D269214B1A7A0055F6B5 /* KeyboardInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardInfo.swift; sourceTree = "<group>"; };
 		D3D21875253A0BEE001DD2A3 /* NotebookStructureViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotebookStructureViewController.swift; sourceTree = "<group>"; };
 		D40500000000000000000002 /* DocumentFailureRegressionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentFailureRegressionTests.swift; sourceTree = "<group>"; };
+		D42600000000000000000002 /* DocumentSynchronizationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentSynchronizationTests.swift; sourceTree = "<group>"; };
 		D40600000000000000000011 /* LibraryLocation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryLocation.swift; sourceTree = "<group>"; };
 		D40600000000000000000012 /* LibrarySelectionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySelectionStore.swift; sourceTree = "<group>"; };
 		D40600000000000000000013 /* LibraryController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryController.swift; sourceTree = "<group>"; };
@@ -501,6 +503,7 @@
 			children = (
 				D31AFAE5229D620B00ED2B76 /* ClozeTests.swift */,
 				D40500000000000000000002 /* DocumentFailureRegressionTests.swift */,
+				D42600000000000000000002 /* DocumentSynchronizationTests.swift */,
 				D3AD01CD23BE7703004BB7DF /* DocumentTableControllerDisplayTests.swift */,
 				D3DC5EDB20EC9B0200F0B74B /* Info.plist */,
 				D40600000000000000000015 /* LibraryControllerTests.swift */,
@@ -785,6 +788,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				D40500000000000000000001 /* DocumentFailureRegressionTests.swift in Sources */,
+				D42600000000000000000001 /* DocumentSynchronizationTests.swift in Sources */,
 				D40600000000000000000005 /* LibraryControllerTests.swift in Sources */,
 				D40900000000000000000002 /* LibraryMoveCoordinatorTests.swift in Sources */,
 				D40700000000000000000002 /* NativeLibraryTransferCoordinatorTests.swift in Sources */,

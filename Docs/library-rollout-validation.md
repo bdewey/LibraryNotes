@@ -2,12 +2,28 @@
 
 Use this procedure after the automated checks in the [phase-one plan](phase-one-library-implementation-plan.md#11-validation-and-release-gates). The operator needs a physical iPhone or iPad and a Catalyst Mac signed into the same **disposable test iCloud account**. Use test libraries only. Export each source library before changing files or accounts, record the app build and OS versions, and retain the exports until the checks pass. A simulator, a local merge fixture, and a successful local save cannot establish iCloud delivery or WidgetKit timing.
 
+## Automated synchronization checks
+
+```sh
+swift test --package-path LibraryNotesCore --filter NoteStorageSynchronizationTests
+xcodebuild -project LibraryNotes.xcodeproj -scheme "Dogeared Notes" \
+  -destination 'platform=macOS,variant=Mac Catalyst' \
+  -only-testing:CommonplaceBookAppTests/DocumentSynchronizationTests test
+```
+
+The shared storage suite checks independent creation, bidirectional convergence, replay without duplicates or changed note IDs, edits to different notes, deletion followed by replay of an older snapshot, and persistence across reopen. To run the same scenarios against a directory of text files, implement the test's `NoteReplica` adapter with snapshot delivery and reconciliation that completes before the next assertion. Same-note concurrent edits need a backend policy of their own. The existing `NoteSqliteStorageMergeTests` cover CRDT-specific behavior.
+
+The app suite delivers a local snapshot through the open document's serialized reload path while the production notebook table and editor are subscribed. Its conflict test supplies divergent local snapshots at Dogeared's conflict-backup delegate and reloads them into the open document. It checks that both the incoming and in-memory backups reopen after a failed save. Apple's conflict-version creation, discovery, and resolution lifecycle still require device validation, along with iCloud delivery to an already-open library.
+
+## Device scenarios
+
 For each scenario, record the starting library files and representative note IDs, including a note in Trash, a quote, an asset, reading history, and study results. Afterward, reopen the selected library and exported copies on both devices and compare those records. Record whether iCloud produced a numbered sibling, an unresolved `NSFileVersion`, or neither; these are distinct representations.
 
 | Scenario | Procedure | Required observation |
 | --- | --- | --- |
 | First-device setup and second-device adoption | Create a library with starter content on one device. Wait for `dogeared.libnotes` to appear and download on the other, then launch Dogeared there. | The second device adopts the canonical file; starter note IDs appear once and both devices use the same selected location. |
 | Simultaneous setup and conflicts | With sync delayed on both devices, start setup from different test libraries. Reconnect. Inspect iCloud for `dogeared 2.libnotes` or another numbered sibling and inspect unresolved document versions. Import/recover each retained copy. | Neither source is lost, every distinct note ID remains present, and the original/numbered files remain available until the merged result is verified. Run separate reproductions if only one conflict representation appears. |
+| Independent creation with both libraries open | Start with the same synced library open on both devices. Disconnect both, create a different note on each, and reconnect while the notebook lists are open. Record whether an unresolved version is created. | Both lists update in the open apps without a crash. Verify the two original note IDs and contents on each device, then save, close, and reopen both libraries and verify them again. |
 | Offline edits and study | Open the shared library on both devices, disconnect both, edit the same and different notes, and complete study items. Reconnect and reopen each app. | CRDT changes, retained conflicts, prompt statistics, and study logs survive on both devices. |
 | Metadata before bytes | Evict the canonical file on one device while it remains in metadata. Launch Dogeared, interrupt a download, retry, and let it finish. | Dogeared shows download/retry progress and never creates a blank replacement; after download it opens the expected note IDs. |
 | External rename or deletion | Export a copy, then rename or remove the canonical iCloud file outside Dogeared. Launch again and use Retry or explicit recovery from the export. | The selected library enters recovery; no empty canonical file is silently created. Restoring the original or importing the export recovers its content. |
