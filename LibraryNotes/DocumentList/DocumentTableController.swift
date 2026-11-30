@@ -42,12 +42,6 @@ public final class DocumentTableController: NSObject {
 
     super.init()
     collectionView.delegate = self
-    if #available(macCatalyst 15.0, *) {
-    } else {
-      if FileManager.default.isUbiquitousItem(at: database.fileURL) {
-        collectionView.refreshControl = refreshControl
-      }
-    }
     // Document reloads publish synchronously from the file-access queue.
     self.changedNoteSubscription = database.updatedValuesPublisher
       .receive(on: DispatchQueue.main)
@@ -79,12 +73,6 @@ public final class DocumentTableController: NSObject {
     }
     return total
   }
-
-  private lazy var refreshControl: UIRefreshControl = {
-    let control = UIRefreshControl()
-    control.addTarget(self, action: #selector(handleRefreshControl), for: .valueChanged)
-    return control
-  }()
 
   public var noteIdentifiers: [NoteIdentifierRecord] = [] {
     didSet {
@@ -356,18 +344,6 @@ extension DocumentTableController {
   static func append(_ section: BookCollectionViewSection, to sections: inout [BookCollectionViewSection], ifPresentIn displayRecords: [BookDisplayRecord]) {
     if displayRecords.contains(where: { $0.section == section }) {
       sections.append(section)
-    }
-  }
-
-  @objc private func handleRefreshControl() {
-    do {
-      try database.refresh()
-    } catch {
-      Logger.shared.error("Unexpected error refreshing file: \(error)")
-    }
-    Task {
-      try? await Task.sleep(nanoseconds: 1000000000)
-      refreshControl.endRefreshing()
     }
   }
 }

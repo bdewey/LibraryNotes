@@ -496,6 +496,7 @@ final class SavingTextEditViewController: UIViewController, TextEditViewControll
     Logger.textSaving.info("SavingTextEditViewController: Flushing and canceling timer")
     Task {
       do {
+        Logger.documentIO.info("Closing note editor requested library flush")
         try await noteStorage.flush()
       } catch {
         Logger.textSaving.error("Error saving changes: \(error)")

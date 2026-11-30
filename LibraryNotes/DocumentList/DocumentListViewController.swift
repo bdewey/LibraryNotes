@@ -121,8 +121,37 @@ final class DocumentListViewController: UIViewController {
     let view = UICollectionView(frame: .zero, collectionViewLayout: layout)
     view.backgroundColor = .grailBackground
     view.keyboardDismissMode = .onDrag
+    #if !targetEnvironment(macCatalyst)
+      if FileManager.default.isUbiquitousItem(at: database.fileURL) {
+        let refreshControl = UIRefreshControl()
+        refreshControl.addTarget(self, action: #selector(handleRefreshControl), for: .valueChanged)
+        view.alwaysBounceVertical = true
+        view.refreshControl = refreshControl
+      }
+    #endif
     return view
   }()
+
+  @objc private func handleRefreshControl(_ sender: UIRefreshControl) {
+    defer { sender.endRefreshing() }
+    checkForICloudChanges()
+  }
+
+  func checkForICloudChanges() {
+    do {
+      try database.refresh()
+    } catch {
+      Logger.shared.error("Could not request iCloud library changes: \(error)")
+      let alert = UIAlertController(
+        title: "Could Not Check for iCloud Changes",
+        message: error.localizedDescription,
+        preferredStyle: .alert
+      )
+      alert.addAction(UIAlertAction(title: "OK", style: .default))
+      let presenter: UIViewController = notebookViewController ?? self
+      presenter.present(alert, animated: true)
+    }
+  }
 
   func showPage(with noteIdentifier: Note.Identifier, shiftFocus: Bool) {
     do {

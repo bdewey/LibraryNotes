@@ -155,6 +155,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         options: .displayInline,
         children: [
           Self.librarySettingsCommand,
+          UICommand(
+            title: "Check for iCloud Changes",
+            image: UIImage(systemName: "icloud.and.arrow.down"),
+            action: #selector(NotebookViewController.checkForICloudChanges)
+          ),
           exportMenu,
         ]
       ),

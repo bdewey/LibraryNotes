@@ -95,8 +95,16 @@
 		D3FA025026C985FE001A5A4C /* CoverImageCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3FA024F26C985FE001A5A4C /* CoverImageCache.swift */; };
 		D3FA025226CCDD9F001A5A4C /* TestError.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3FA025126CCDD9F001A5A4C /* TestError.swift */; };
 		D3FA025626CDDD58001A5A4C /* BookEditView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3FA025526CDDD58001A5A4C /* BookEditView.swift */; };
+		D3FBC62E241D4DF6005DA8C2 /* SemanticColor.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3FBC62D241D4DF6005DA8C2 /* SemanticColor.swift */; };
+		D40000000000000000000048 /* NoteDatabaseDocumentWrapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40000000000000000000011 /* NoteDatabaseDocumentWrapper.swift */; };
+		D40000000000000000000049 /* PromptRendering.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40000000000000000000012 /* PromptRendering.swift */; };
+		D40100000000000000000003 /* LibraryNotesCore in Frameworks */ = {isa = PBXBuildFile; productRef = D40100000000000000000002 /* LibraryNotesCore */; };
+		D40200000000000000000001 /* QuoteOfTheDayWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40200000000000000000003 /* QuoteOfTheDayWidget.swift */; };
+		D40200000000000000000002 /* QuoteOfTheDayWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = D40200000000000000000005 /* QuoteOfTheDayWidget.appex */; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		D40300000000000000000003 /* LibraryNotesUI in Frameworks */ = {isa = PBXBuildFile; productRef = D40300000000000000000002 /* LibraryNotesUI */; };
+		D40300000000000000000005 /* LibraryNotesUI in Frameworks */ = {isa = PBXBuildFile; productRef = D40300000000000000000004 /* LibraryNotesUI */; };
+		D40400000000000000000001 /* LibraryNotesCore in Frameworks */ = {isa = PBXBuildFile; productRef = D40400000000000000000003 /* LibraryNotesCore */; };
 		D40500000000000000000001 /* DocumentFailureRegressionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40500000000000000000002 /* DocumentFailureRegressionTests.swift */; };
-		D42600000000000000000001 /* DocumentSynchronizationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D42600000000000000000002 /* DocumentSynchronizationTests.swift */; };
 		D40600000000000000000001 /* LibraryLocation.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40600000000000000000011 /* LibraryLocation.swift */; };
 		D40600000000000000000002 /* LibrarySelectionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40600000000000000000012 /* LibrarySelectionStore.swift */; };
 		D40600000000000000000003 /* LibraryController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40600000000000000000013 /* LibraryController.swift */; };
@@ -108,15 +116,7 @@
 		D40800000000000000000002 /* LibrarySetupCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40800000000000000000012 /* LibrarySetupCoordinator.swift */; };
 		D40900000000000000000001 /* LibraryMoveCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40900000000000000000011 /* LibraryMoveCoordinator.swift */; };
 		D40900000000000000000002 /* LibraryMoveCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40900000000000000000012 /* LibraryMoveCoordinatorTests.swift */; };
-		D3FBC62E241D4DF6005DA8C2 /* SemanticColor.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3FBC62D241D4DF6005DA8C2 /* SemanticColor.swift */; };
-		D40000000000000000000048 /* NoteDatabaseDocumentWrapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40000000000000000000011 /* NoteDatabaseDocumentWrapper.swift */; };
-		D40000000000000000000049 /* PromptRendering.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40000000000000000000012 /* PromptRendering.swift */; };
-		D40100000000000000000003 /* LibraryNotesCore in Frameworks */ = {isa = PBXBuildFile; productRef = D40100000000000000000002 /* LibraryNotesCore */; };
-		D40200000000000000000001 /* QuoteOfTheDayWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = D40200000000000000000003 /* QuoteOfTheDayWidget.swift */; };
-		D40200000000000000000002 /* QuoteOfTheDayWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = D40200000000000000000005 /* QuoteOfTheDayWidget.appex */; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		D40400000000000000000001 /* LibraryNotesCore in Frameworks */ = {isa = PBXBuildFile; productRef = D40400000000000000000003 /* LibraryNotesCore */; };
-		D40300000000000000000003 /* LibraryNotesUI in Frameworks */ = {isa = PBXBuildFile; productRef = D40300000000000000000002 /* LibraryNotesUI */; };
-		D40300000000000000000005 /* LibraryNotesUI in Frameworks */ = {isa = PBXBuildFile; productRef = D40300000000000000000004 /* LibraryNotesUI */; };
+		D42600000000000000000001 /* DocumentSynchronizationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D42600000000000000000002 /* DocumentSynchronizationTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -233,19 +233,6 @@
 		D3C5C7DD232E871F00A8BEDF /* QuestionAndAnswerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuestionAndAnswerTests.swift; sourceTree = "<group>"; };
 		D3C5D269214B1A7A0055F6B5 /* KeyboardInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardInfo.swift; sourceTree = "<group>"; };
 		D3D21875253A0BEE001DD2A3 /* NotebookStructureViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotebookStructureViewController.swift; sourceTree = "<group>"; };
-		D40500000000000000000002 /* DocumentFailureRegressionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentFailureRegressionTests.swift; sourceTree = "<group>"; };
-		D42600000000000000000002 /* DocumentSynchronizationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentSynchronizationTests.swift; sourceTree = "<group>"; };
-		D40600000000000000000011 /* LibraryLocation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryLocation.swift; sourceTree = "<group>"; };
-		D40600000000000000000012 /* LibrarySelectionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySelectionStore.swift; sourceTree = "<group>"; };
-		D40600000000000000000013 /* LibraryController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryController.swift; sourceTree = "<group>"; };
-		D40600000000000000000014 /* LibraryHostViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryHostViewController.swift; sourceTree = "<group>"; };
-		D40600000000000000000015 /* LibraryControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryControllerTests.swift; sourceTree = "<group>"; };
-		D40700000000000000000011 /* NativeLibraryTransferCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeLibraryTransferCoordinator.swift; sourceTree = "<group>"; };
-		D40700000000000000000012 /* NativeLibraryTransferCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeLibraryTransferCoordinatorTests.swift; sourceTree = "<group>"; };
-		D40800000000000000000011 /* LibraryDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryDiscovery.swift; sourceTree = "<group>"; };
-		D40800000000000000000012 /* LibrarySetupCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySetupCoordinator.swift; sourceTree = "<group>"; };
-		D40900000000000000000011 /* LibraryMoveCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryMoveCoordinator.swift; sourceTree = "<group>"; };
-		D40900000000000000000012 /* LibraryMoveCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryMoveCoordinatorTests.swift; sourceTree = "<group>"; };
 		D3D8337B26F9AA040011B450 /* library.libnotes */ = {isa = PBXFileReference; lastKnownFileType = file; path = library.libnotes; sourceTree = "<group>"; };
 		D3DBC2052F36762F0074E828 /* ReadingHistoryEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingHistoryEditorView.swift; sourceTree = "<group>"; };
 		D3DBC4072704A38200C18438 /* String+NameTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "String+NameTests.swift"; sourceTree = "<group>"; };
@@ -270,8 +257,21 @@
 		D40200000000000000000003 /* QuoteOfTheDayWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuoteOfTheDayWidget.swift; sourceTree = "<group>"; };
 		D40200000000000000000004 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		D40200000000000000000005 /* QuoteOfTheDayWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = QuoteOfTheDayWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
-		D40400000000000000000002 /* QuoteOfTheDayWidget.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = QuoteOfTheDayWidget.entitlements; sourceTree = "<group>"; };
 		D40300000000000000000001 /* LibraryNotesUI */ = {isa = PBXFileReference; lastKnownFileType = wrapper; path = LibraryNotesUI; sourceTree = "<group>"; };
+		D40400000000000000000002 /* QuoteOfTheDayWidget.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = QuoteOfTheDayWidget.entitlements; sourceTree = "<group>"; };
+		D40500000000000000000002 /* DocumentFailureRegressionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentFailureRegressionTests.swift; sourceTree = "<group>"; };
+		D40600000000000000000011 /* LibraryLocation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryLocation.swift; sourceTree = "<group>"; };
+		D40600000000000000000012 /* LibrarySelectionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySelectionStore.swift; sourceTree = "<group>"; };
+		D40600000000000000000013 /* LibraryController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryController.swift; sourceTree = "<group>"; };
+		D40600000000000000000014 /* LibraryHostViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryHostViewController.swift; sourceTree = "<group>"; };
+		D40600000000000000000015 /* LibraryControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryControllerTests.swift; sourceTree = "<group>"; };
+		D40700000000000000000011 /* NativeLibraryTransferCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeLibraryTransferCoordinator.swift; sourceTree = "<group>"; };
+		D40700000000000000000012 /* NativeLibraryTransferCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeLibraryTransferCoordinatorTests.swift; sourceTree = "<group>"; };
+		D40800000000000000000011 /* LibraryDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryDiscovery.swift; sourceTree = "<group>"; };
+		D40800000000000000000012 /* LibrarySetupCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySetupCoordinator.swift; sourceTree = "<group>"; };
+		D40900000000000000000011 /* LibraryMoveCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryMoveCoordinator.swift; sourceTree = "<group>"; };
+		D40900000000000000000012 /* LibraryMoveCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryMoveCoordinatorTests.swift; sourceTree = "<group>"; };
+		D42600000000000000000002 /* DocumentSynchronizationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentSynchronizationTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -381,21 +381,6 @@
 			children = (
 			);
 			path = KVCRDT;
-			sourceTree = "<group>";
-		};
-		D40600000000000000000020 /* Library */ = {
-			isa = PBXGroup;
-			children = (
-				D40600000000000000000013 /* LibraryController.swift */,
-				D40800000000000000000011 /* LibraryDiscovery.swift */,
-				D40600000000000000000014 /* LibraryHostViewController.swift */,
-				D40600000000000000000011 /* LibraryLocation.swift */,
-				D40900000000000000000011 /* LibraryMoveCoordinator.swift */,
-				D40600000000000000000012 /* LibrarySelectionStore.swift */,
-				D40800000000000000000012 /* LibrarySetupCoordinator.swift */,
-				D40700000000000000000011 /* NativeLibraryTransferCoordinator.swift */,
-			);
-			path = Library;
 			sourceTree = "<group>";
 		};
 		D380C98A26D28D2200451943 /* BarcodeScanner */ = {
@@ -534,6 +519,21 @@
 				D40400000000000000000002 /* QuoteOfTheDayWidget.entitlements */,
 			);
 			path = QuoteOfTheDayWidget;
+			sourceTree = "<group>";
+		};
+		D40600000000000000000020 /* Library */ = {
+			isa = PBXGroup;
+			children = (
+				D40600000000000000000013 /* LibraryController.swift */,
+				D40800000000000000000011 /* LibraryDiscovery.swift */,
+				D40600000000000000000014 /* LibraryHostViewController.swift */,
+				D40600000000000000000011 /* LibraryLocation.swift */,
+				D40900000000000000000011 /* LibraryMoveCoordinator.swift */,
+				D40600000000000000000012 /* LibrarySelectionStore.swift */,
+				D40800000000000000000012 /* LibrarySetupCoordinator.swift */,
+				D40700000000000000000011 /* NativeLibraryTransferCoordinator.swift */,
+			);
+			path = Library;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -1227,7 +1227,7 @@
 			repositoryURL = "https://github.com/bdewey/KeyValueCRDT";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 1.4.3;
+				minimumVersion = 1.5.0;
 			};
 		};
 		D37B0DB723CD476C00F01D29 /* XCRemoteSwiftPackageReference "SpacedRepetitionScheduler" */ = {
@@ -1322,10 +1322,6 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = LibraryNotesCore;
 		};
-		D40400000000000000000003 /* LibraryNotesCore */ = {
-			isa = XCSwiftPackageProductDependency;
-			productName = LibraryNotesCore;
-		};
 		D40300000000000000000002 /* LibraryNotesUI */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = LibraryNotesUI;
@@ -1333,6 +1329,10 @@
 		D40300000000000000000004 /* LibraryNotesUI */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = LibraryNotesUI;
+		};
+		D40400000000000000000003 /* LibraryNotesCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = LibraryNotesCore;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

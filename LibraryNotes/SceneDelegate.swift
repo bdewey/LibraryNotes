@@ -348,6 +348,7 @@ extension NSUserActivity {
     scene.userActivity = makeRestorationActivity()
     Task { [weak self] in
       do {
+        Logger.documentIO.info("Scene resigning active requested pending library edits be saved")
         try await self?.libraryController?.commitPendingEditsAndSave()
       } catch {
         Logger.sceneDelegate.error("Could not commit and save before backgrounding: \(error)")

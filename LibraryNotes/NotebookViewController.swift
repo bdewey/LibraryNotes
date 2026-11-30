@@ -283,10 +283,13 @@ public final class NotebookViewController: UISplitViewController {
   }
 
   override public func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-    if action == #selector(editOrInsertBookDetails) {
-      return secondaryViewController is SavingTextEditViewController
-    } else {
-      return super.canPerformAction(action, withSender: sender)
+    switch action {
+    case #selector(editOrInsertBookDetails):
+      secondaryViewController is SavingTextEditViewController
+    case #selector(checkForICloudChanges):
+      FileManager.default.isUbiquitousItem(at: database.fileURL)
+    default:
+      super.canPerformAction(action, withSender: sender)
     }
   }
 
@@ -461,6 +464,10 @@ public extension NotebookViewController {
 extension NotebookViewController {
   @objc func showLibrarySettings() {
     documentListViewController.showLibrarySettings()
+  }
+
+  @objc func checkForICloudChanges() {
+    documentListViewController.checkForICloudChanges()
   }
 
   @objc func importLibrary() {
