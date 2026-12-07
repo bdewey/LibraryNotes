@@ -1,5 +1,23 @@
 # Changelog
 
+## [3.0.0.115] -- 2026-12-06
+
+### Changed
+
+* **Dogeared now works from a single managed library.** Dogeared uses iCloud when available and on-device storage otherwise. It copies your previously opened library if it can find and read it, or starts with the bundled library.
+* Turn library sync on or off in Settings. The Quote of the Day widget follows the active library.
+
+### Added
+
+* Import older library files into your library and export a complete library copy for backup or transfer
+* Share selected text from a note as a quote card
+* Check for iCloud changes by pulling to refresh the library list on iPhone or iPad or using the menu command on Mac
+
+### Fixed
+
+* Improved iCloud sync so the app picks up changes from other devices more reliably and merges them with local edits
+* Fixed a save loop that could occur while editing a book note and a bug that could discard a rating change
+
 ## [3.0.0.114] -- 2026-07-11
 
 ### Added
