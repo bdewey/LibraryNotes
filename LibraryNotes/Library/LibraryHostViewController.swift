@@ -13,6 +13,7 @@ final class LibraryHostViewController: UIViewController {
   private var stateSubscription: AnyCancellable?
   private var openTask: Task<Void, Never>?
   private var contentViewController: UIViewController?
+  private var delaysOpeningStatus = true
   private var readyGeneration: UUID?
   private var selectedRecoveryLocation: LibraryStorageLocation = .local
   private var presentedRecoveryCandidateIDs = Set<String>()
@@ -35,6 +36,11 @@ final class LibraryHostViewController: UIViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = .grailBackground
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500)) { [weak self] in
+      guard let self, delaysOpeningStatus else { return }
+      delaysOpeningStatus = false
+      render(libraryController.state)
+    }
     stateSubscription = libraryController.$state.sink { [weak self] state in
       self?.render(state)
     }
@@ -59,13 +65,13 @@ final class LibraryHostViewController: UIViewController {
   private func render(_ state: LibraryOpenState) {
     switch state {
     case .idle, .opening:
-      showStatus(title: "Opening Library…", showsActivity: true)
+      showOpeningStatus(title: "Opening Library…")
     case .discoveringCloud:
-      showStatus(title: "Looking for Your Library…", message: "Checking iCloud Drive.", showsActivity: true)
+      showOpeningStatus(title: "Looking for Your Library…", message: "Checking iCloud Drive.")
     case .downloadingCloud:
-      showStatus(title: "Downloading Library…", message: "Waiting for iCloud Drive to make the library available.", showsActivity: true)
+      showOpeningStatus(title: "Downloading Library…", message: "Waiting for iCloud Drive to make the library available.")
     case .initializing:
-      showStatus(title: "Creating Library…", showsActivity: true)
+      showOpeningStatus(title: "Creating Library…")
     case .movingToICloud:
       showStatus(
         title: "Moving Library to iCloud…",
@@ -201,6 +207,11 @@ final class LibraryHostViewController: UIViewController {
     present(alert, animated: true)
   }
 
+  private func showOpeningStatus(title: String, message: String? = nil) {
+    guard !delaysOpeningStatus else { return }
+    showStatus(title: title, message: message, showsActivity: true)
+  }
+
   private func showStatus(
     title: String,
     message: String? = nil,
@@ -253,6 +264,7 @@ final class LibraryHostViewController: UIViewController {
 
   private func show(_ viewController: UIViewController) {
     guard contentViewController !== viewController else { return }
+    delaysOpeningStatus = false
     if let contentViewController {
       contentViewController.willMove(toParent: nil)
       contentViewController.view.removeFromSuperview()

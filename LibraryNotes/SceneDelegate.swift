@@ -420,16 +420,25 @@ final class LibraryStudyRouteViewController: UIViewController, StudyViewControll
   private let target: NSUserActivity.StudyTarget
   private let isSessionCurrent: @MainActor () -> Bool
   private var loadTask: Task<Void, Never>?
+  private var activityIndicator: UIActivityIndicatorView?
 
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = .grailBackground
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500)) { [weak self] in
+      guard let self, children.isEmpty, isSessionCurrent() else { return }
+      showLoadingIndicator()
+    }
+    loadTask = Task { [weak self] in await self?.loadStudySession() }
+  }
+
+  private func showLoadingIndicator() {
     let activity = UIActivityIndicatorView(style: .large)
-    activity.center = view.center
+    activity.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
     activity.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin, .flexibleBottomMargin]
     activity.startAnimating()
     view.addSubview(activity)
-    loadTask = Task { [weak self] in await self?.loadStudySession() }
+    activityIndicator = activity
   }
 
   deinit {
@@ -469,6 +478,8 @@ final class LibraryStudyRouteViewController: UIViewController, StudyViewControll
   }
 
   private func replaceContent(with viewController: UIViewController) {
+    activityIndicator?.removeFromSuperview()
+    activityIndicator = nil
     for child in children {
       child.willMove(toParent: nil)
       child.view.removeFromSuperview()
