@@ -85,11 +85,6 @@ enum LibraryControllerError: Error, LocalizedError {
   }
 }
 
-enum LibraryMoveDestination {
-  case empty
-  case existing
-}
-
 @MainActor
 protocol LibraryWidgetProjectionManaging: AnyObject {
   func activate(database: NoteDatabase, sourceIdentifier: String, sessionGeneration: UUID)
@@ -567,24 +562,21 @@ final class LibraryController {
     widgetProjectionManager.refresh()
   }
 
-  func inspectICloudMoveDestination() async throws -> LibraryMoveDestination {
-    guard let activeLibrary, activeLibrary.session.location == .local else {
-      throw LibraryControllerError.localLibraryRequired
+  func applySyncPreference(_ sync: Bool) async throws {
+    guard let session = currentSession, (session.location == .iCloud) != sync else { return }
+    do {
+      if sync {
+        _ = try await moveLocalLibraryToICloud()
+      } else {
+        _ = try await moveICloudLibraryToLocal()
+      }
+    } catch {
+      // Preparation can fail before the move publishes a state of its own.
+      if isCurrent(generation: session.generation), let currentSession {
+        state = .moveFailed(currentSession, error)
+      }
+      throw error
     }
-    let destinationURL = try locationResolver.url(for: .iCloud)
-    _ = try identityTokenData(for: .iCloud)
-    let discovery = try await discoveryService.discoverCloud(destinationURL, {}, { _ in })
-    return discovery.canonicalURL == nil ? .empty : .existing
-  }
-
-  func canMoveLocalLibraryToICloud() -> Bool {
-    guard activeLibrary?.session.location == .local,
-          (try? locationResolver.url(for: .iCloud)) != nil,
-          (try? discoveryService.currentICloudIdentityTokenData()) != nil
-    else {
-      return false
-    }
-    return true
   }
 
   func moveLocalLibraryToICloud() async throws -> LibrarySession {
@@ -603,11 +595,6 @@ final class LibraryController {
       if moveAttempt?.id == id { moveAttempt = nil }
       throw error
     }
-  }
-
-  func inspectLocalMoveDestination() throws -> LibraryMoveDestination {
-    guard activeLibrary?.session.location == .iCloud else { throw LibraryControllerError.cloudLibraryRequired }
-    return try discoveryService.fileExists(locationResolver.url(for: .local)) ? .existing : .empty
   }
 
   func moveICloudLibraryToLocal() async throws -> LibrarySession {

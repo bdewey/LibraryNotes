@@ -1,6 +1,6 @@
 # Library setup, import, export, and recovery
 
-Dogeared opens one selected library automatically. The iCloud copy is `Documents/dogeared.libnotes` in Dogeared's iCloud Drive container. The local copy is `Application Support/Library/dogeared.libnotes` inside the app container. The selected location stays fixed until a move is explicitly confirmed. Other `.libnotes` and `.kvcrdt` files are import sources, not separate editable libraries.
+Dogeared opens one selected library automatically. The iCloud copy is `Documents/dogeared.libnotes` in Dogeared's iCloud Drive container. The local copy is `Application Support/Library/dogeared.libnotes` inside the app container. The selected location changes after a move completes. Other `.libnotes` and `.kvcrdt` files are import sources, not separate editable libraries.
 
 ## Set up or adopt a library
 
@@ -16,9 +16,11 @@ Use **Export → Library…** from the library list, or **File → Export Librar
 
 ## Change storage location
 
-Open **Library Settings** from the library list or **File → Library Settings…** on Mac. **Move Library to iCloud** copies a local library to the canonical cloud location. If a cloud library already exists, Dogeared merges both and keeps recovery copies before selecting the verified cloud result. The original local file remains as a recovery copy and is no longer edited. iCloud delivery to other devices is asynchronous; verify the result on the receiving device before retiring any originals.
+On iPhone or iPad, choose **Settings** from the library list menu to open Dogeared's page in the Settings app. On Mac, choose **Dogeared Notes → Settings**. Turn on **Sync Library with iCloud** to copy the local library to iCloud. If a cloud library already exists, Dogeared merges both and keeps recovery copies before selecting the verified cloud result. The original local file remains as a recovery copy. iCloud delivery to other devices is asynchronous. Verify the result on the receiving device before retiring any originals.
 
-**Move Library to This Device** copies and verifies the cloud library locally, leaving the cloud file intact. If an older local canonical file exists, this action backs it up under `Application Support/Library/Recovery/Moves to Local` and replaces it; it does not merge the older local file. The backup is not automatically visible in Finder. Export the active library before a move when an accessible, user-held recovery copy is needed.
+Turn off **Sync Library with iCloud** to keep a verified local copy and stop syncing on this device. The iCloud library stays available to your other devices. If an older local canonical file exists, Dogeared backs it up under `Application Support/Library/Recovery/Moves to Local` before replacing it. Export the active library before switching if you need a recovery copy you can access directly.
+
+Dogeared applies the setting when it is active and the library is open. If the move fails, Dogeared reports the error and sets the switch back to the active location.
 
 ## Recover an unavailable library
 

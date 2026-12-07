@@ -462,10 +462,6 @@ public extension NotebookViewController {
 }
 
 extension NotebookViewController {
-  @objc func showLibrarySettings() {
-    documentListViewController.showLibrarySettings()
-  }
-
   @objc func checkForICloudChanges() {
     documentListViewController.checkForICloudChanges()
   }

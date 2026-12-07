@@ -1,5 +1,6 @@
 // Copyright (c) 2018-2026  Brian Dewey. Covered by the Apache 2.0 license.
 
+import Combine
 import CoreSpotlight
 import LibraryNotesCore
 import os
@@ -13,18 +14,21 @@ extension UIMenu.Identifier {
   static let openMenu = UIMenu.Identifier("org.brians-brain.LibraryNotes.Open")
 }
 
+private extension UserDefaults {
+  // The Objective-C getter name matches the Settings.bundle key for cross-process observation.
+  @objc dynamic var syncLibraryWithICloud: Bool {
+    bool(forKey: #keyPath(UserDefaults.syncLibraryWithICloud))
+  }
+}
+
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
   var window: UIWindow?
   lazy var libraryController = LibraryController(authorDescription: UIDevice.current.name)
 
-  static var librarySettingsCommand: UICommand {
-    UICommand(
-      title: "Library Settings…",
-      image: UIImage(systemName: "externaldrive"),
-      action: #selector(NotebookViewController.showLibrarySettings)
-    )
-  }
+  private var syncPreferenceSubscription: AnyCancellable?
+  private var libraryStateSubscription: AnyCancellable?
+  private var syncPreferenceTask: Task<Void, Never>?
 
   public static let appName = "Dogeared"
 
@@ -47,7 +51,64 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
       name: NSNotification.Name.NSUbiquityIdentityDidChange,
       object: nil
     )
+    if !SceneDelegate.isUnitTesting {
+      observeLibrarySyncPreference()
+    }
     return true
+  }
+
+  private func observeLibrarySyncPreference() {
+    let defaults = UserDefaults.standard
+    let key = #keyPath(UserDefaults.syncLibraryWithICloud)
+    if defaults.object(forKey: key) == nil,
+       let selection = try? libraryController.selectedLibrary(),
+       selection.isSetupComplete
+    {
+      defaults.set(selection.location == .iCloud, forKey: key)
+    }
+    syncPreferenceSubscription = defaults.publisher(for: \.syncLibraryWithICloud, options: [.new])
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in self?.applyLibrarySyncPreference() }
+    libraryStateSubscription = libraryController.$state
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in self?.applyLibrarySyncPreference() }
+  }
+
+  func applyLibrarySyncPreference() {
+    guard syncPreferenceTask == nil else { return }
+    syncPreferenceTask = Task { [weak self] in
+      guard let self else { return }
+      defer { syncPreferenceTask = nil }
+      let defaults = UserDefaults.standard
+      let key = #keyPath(UserDefaults.syncLibraryWithICloud)
+
+      while UIApplication.shared.applicationState == .active {
+        let session: LibrarySession
+        switch libraryController.state {
+        case .ready(let current), .moveFailed(let current, _):
+          session = current
+        default:
+          return
+        }
+        let isSyncing = session.location == .iCloud
+        guard defaults.object(forKey: key) != nil else {
+          defaults.set(isSyncing, forKey: key)
+          return
+        }
+        let requested = defaults.syncLibraryWithICloud
+        guard requested != isSyncing else { return }
+        do {
+          try await libraryController.applySyncPreference(requested)
+        } catch {
+          // Keep a newer setting if the user changed the switch during the move.
+          if defaults.syncLibraryWithICloud == requested,
+             let current = libraryController.currentSession
+          {
+            defaults.set(current.location == .iCloud, forKey: key)
+          }
+        }
+      }
+    }
   }
 
   @objc private func iCloudIdentityDidChange() {
@@ -154,7 +215,6 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         identifier: .init("org.brians-brain.LibraryNotes.Import"),
         options: .displayInline,
         children: [
-          Self.librarySettingsCommand,
           UICommand(
             title: "Check for iCloud Changes",
             image: UIImage(systemName: "icloud.and.arrow.down"),

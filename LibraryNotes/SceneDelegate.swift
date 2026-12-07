@@ -245,6 +245,11 @@ extension NSUserActivity {
     routeQueue.enqueue(request.route)
   }
 
+  func sceneDidBecomeActive(_ scene: UIScene) {
+    guard libraryController != nil else { return }
+    (UIApplication.shared.delegate as? AppDelegate)?.applyLibrarySyncPreference()
+  }
+
   private func accept(url: URL) {
     if url.scheme?.lowercased() == QuoteWidgetDeepLink.scheme {
       do {
