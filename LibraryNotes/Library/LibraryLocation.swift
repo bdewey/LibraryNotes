@@ -61,7 +61,7 @@ extension LibraryLocationResolver {
           for: .applicationSupportDirectory,
           in: .userDomainMask,
           appropriateFor: nil,
-          create: false
+          create: true
         )
       },
       ubiquityContainerURL: { identifier in

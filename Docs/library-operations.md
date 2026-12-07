@@ -4,9 +4,9 @@ Dogeared opens one selected library automatically. The iCloud copy is `Documents
 
 ## Set up or adopt a library
 
-On a new installation, Dogeared looks for the canonical iCloud library. If it finds one, it opens that copy. If it cannot determine whether the cloud copy exists or download its bytes, use **Retry** when iCloud is available; a timeout does not create an empty replacement.
+On first launch, Dogeared opens an existing library if it finds one. Otherwise it creates a library in iCloud Drive when available, or on this device when iCloud Drive is unavailable. If Dogeared cannot determine whether an existing cloud library is present or cannot download it, use **Retry** when iCloud is available. A timeout does not create a replacement.
 
-If there is no selected library, the setup screen offers **iCloud Drive** or **On This Device**, a discoverable older library when available, **Choose Library File…**, and **Create New Library**. Choosing an existing file copies its complete native content into the selected location and leaves the source intact. Creating a new library uses the bundled starter content. Preserve older library files until the imported notes, study data, and assets have been checked in Dogeared.
+When creating a library after an upgrade, Dogeared tries the old document bookmark, the former quotes widget’s preferred document, or a document identified by scene restoration, in that order. The new library gets a copy and leaves the original file intact. If there is no usable source, Dogeared opens the bundled starter library. Use **Bulk Import** to add an older document that wasn’t brought over.
 
 ## Import and export
 

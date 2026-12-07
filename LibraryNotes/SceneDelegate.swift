@@ -221,10 +221,24 @@ extension NSUserActivity {
     }
 
     libraryController = (UIApplication.shared.delegate as? AppDelegate)?.libraryController
-    let activity = connectionOptions.userActivities.first(where: { $0.librarySceneRouteRequest != nil })
-      ?? session.stateRestorationActivity
-    if let request = activity?.librarySceneRouteRequest {
+    let restoredDocumentURLs = applicationRestorationURLs(including: session)
+    if let first = restoredDocumentURLs.first,
+       restoredDocumentURLs.allSatisfy({ LibraryDiscoveryService.refersToSameFile(first, $0) })
+    {
+      libraryController?.setRestoredDocument(first)
+    }
+
+    if let request = connectionOptions.userActivities.compactMap(\.librarySceneRouteRequest).first {
       accept(request)
+    } else if let restoration = session.stateRestorationActivity,
+              let request = restoration.librarySceneRouteRequest
+    {
+      if restoration.activityType == LibraryNotesActivityType.legacyOpenNotebook.rawValue || request.legacyLibraryURL != nil {
+        // An old window's document might not be the library selected during migration.
+        routeQueue.enqueue(.notebook(restorationActivity: nil, selection: nil))
+      } else {
+        accept(request)
+      }
     } else if let context = connectionOptions.urlContexts.first {
       accept(url: context.url)
     } else {
@@ -235,6 +249,10 @@ extension NSUserActivity {
     configureToolbar(for: windowScene)
     window.makeKeyAndVisible()
     self.window = window
+  }
+
+  private func applicationRestorationURLs(including session: UISceneSession) -> [URL] {
+    UIApplication.shared.openSessions.union([session]).compactMap { $0.stateRestorationActivity?.legacyLibraryURL }
   }
 
   private func accept(_ request: LibrarySceneRouteRequest) {

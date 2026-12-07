@@ -78,6 +78,7 @@ struct LibraryDiscoveryService {
   var discoverCloud: CloudDiscovery
   var currentICloudIdentityTokenData: () throws -> Data?
   var legacyCandidateURLs: () -> [URL]
+  var automaticMigrationSource: (URL?) -> URL? = { $0 }
 
   func candidates(from urls: [URL], excluding excludedURL: URL? = nil) -> [LibraryCandidate] {
     var identities = Set<String>()
@@ -127,7 +128,7 @@ struct LibraryDiscoveryService {
     return url.standardizedFileURL.path
   }
 
-  private static func refersToSameFile(_ lhs: URL, _ rhs: URL) -> Bool {
+  static func refersToSameFile(_ lhs: URL, _ rhs: URL) -> Bool {
     if lhs.standardizedFileURL == rhs.standardizedFileURL { return true }
     let keys: Set<URLResourceKey> = [.fileResourceIdentifierKey]
     guard let lhsIdentifier = try? lhs.resourceValues(forKeys: keys).fileResourceIdentifier as? NSObject,
@@ -167,6 +168,15 @@ extension LibraryDiscoveryService {
           urls.append(url)
         }
         return urls
+      },
+      automaticMigrationSource: { restoredURL in
+        if let bookmark = UserDefaults.standard.data(forKey: "documentURLBookmarkData") {
+          return Self.resolveBookmark(bookmark)
+        }
+        if let bookmark = try? QuoteWidgetStore().preferredLibraryBookmarkData() {
+          return Self.resolveBookmark(bookmark)
+        }
+        return restoredURL
       }
     )
   }

@@ -17,6 +17,8 @@ struct LibrarySetupOperation: Codable, Equatable {
   let stagedSourceURL: URL
   let iCloudIdentityTokenData: Data?
   var phase: Phase
+  // Older persisted setup operations used the manual import behavior.
+  var adoptExistingDestination: Bool? = nil
 }
 
 @MainActor
@@ -55,6 +57,7 @@ enum LibrarySetupError: Error, LocalizedError {
   case operationAlreadyInProgress
   case missingStagedSource
   case documentCouldNotClose
+  case sourceUnavailable(any Error)
 
   var errorDescription: String? {
     switch self {
@@ -64,6 +67,8 @@ enum LibrarySetupError: Error, LocalizedError {
       "The interrupted setup no longer has its recovery copy. Choose a library to recover from."
     case .documentCouldNotClose:
       "The new library could not be closed for its final reopen check."
+    case .sourceUnavailable(let error):
+      error.localizedDescription
     }
   }
 }
@@ -75,7 +80,8 @@ protocol LibrarySetupCoordinating {
     from sourceURL: URL,
     at destinationURL: URL,
     location: LibraryStorageLocation,
-    iCloudIdentityTokenData: Data?
+    iCloudIdentityTokenData: Data?,
+    adoptExistingDestination: Bool
   ) async throws -> LibrarySetupOperation
   func resume(_ operation: LibrarySetupOperation) async throws -> LibrarySetupOperation
   func complete(_ operation: LibrarySetupOperation)
@@ -127,7 +133,8 @@ final class LibrarySetupCoordinator: LibrarySetupCoordinating {
     from sourceURL: URL,
     at destinationURL: URL,
     location: LibraryStorageLocation,
-    iCloudIdentityTokenData: Data?
+    iCloudIdentityTokenData: Data?,
+    adoptExistingDestination: Bool = false
   ) async throws -> LibrarySetupOperation {
     guard try operationStore.load() == nil else {
       throw LibrarySetupError.operationAlreadyInProgress
@@ -145,7 +152,7 @@ final class LibrarySetupCoordinator: LibrarySetupCoordinating {
       )
     } catch {
       try? fileManager.removeItem(at: stagingDirectoryURL)
-      throw error
+      throw LibrarySetupError.sourceUnavailable(error)
     }
     var operation = LibrarySetupOperation(
       id: id,
@@ -154,7 +161,8 @@ final class LibrarySetupCoordinator: LibrarySetupCoordinating {
       stagingDirectoryURL: stagingDirectoryURL,
       stagedSourceURL: stagedSourceURL,
       iCloudIdentityTokenData: iCloudIdentityTokenData,
-      phase: .staged
+      phase: .staged,
+      adoptExistingDestination: adoptExistingDestination
     )
     try operationStore.save(operation)
     operation = try await publishAndVerify(operation)
@@ -181,7 +189,7 @@ final class LibrarySetupCoordinator: LibrarySetupCoordinating {
       withIntermediateDirectories: true
     )
     let didPublish = try publishIfAbsent(operation.stagedSourceURL, operation.destinationURL)
-    if !didPublish {
+    if !didPublish, operation.adoptExistingDestination != true {
       let destinationDocument = try await documentOpener(operation.destinationURL, authorDescription)
       do {
         let coordinator = NativeLibraryTransferCoordinator(

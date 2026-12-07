@@ -41,11 +41,16 @@ final class LibraryControllerTests: XCTestCase {
         applicationSupportDirectory: { URL(fileURLWithPath: "/local") },
         ubiquityContainerURL: { _ in nil }
       ),
-      discoveryService: testDiscoveryService(),
+      discoveryService: LibraryDiscoveryService(
+        fileExists: { _ in false },
+        discoverCloud: { _, _, _ in LibraryCloudDiscovery(canonicalURL: nil, duplicateURLs: []) },
+        currentICloudIdentityTokenData: { nil },
+        legacyCandidateURLs: { [] }
+      ),
       setupCoordinator: TestLibrarySetupCoordinator(),
       candidateHistoryStore: TestCandidateHistoryStore(),
       authorDescription: "test",
-      starterLibraryURL: { nil },
+      starterLibraryURL: { URL(fileURLWithPath: "/bundle/library.libnotes") },
       widgetProjectionManager: setupProjection,
       documentOpener: { _, _ in throw TestError.couldNotOpenDatabase }
     )
@@ -237,34 +242,76 @@ final class LibraryControllerTests: XCTestCase {
     XCTAssertEqual(staleDocument.closeCount, 1)
   }
 
-  func testIncompleteSelectionShowsSetupWithoutOpeningDocument() async {
-    let store = InMemoryLibrarySelectionStore(
-      selection: LibrarySelection(location: .local, isSetupComplete: false)
-    )
-    var didOpen = false
+  func testFirstLaunchCreatesLocalStarterLibraryWithoutICloud() async throws {
+    let starter = URL(fileURLWithPath: "/bundle/library.libnotes")
+    let destination = URL(fileURLWithPath: "/local/Library/dogeared.libnotes")
+    let setup = TestLibrarySetupCoordinator()
+    let document = try FakeLibraryDocument(fileURL: destination)
+    let store = InMemoryLibrarySelectionStore(selection: nil)
     let controller = LibraryController(
       selectionStore: store,
-      locationResolver: testResolver(url: URL(fileURLWithPath: "/tmp/incomplete.libnotes")),
+      locationResolver: LibraryLocationResolver(
+        applicationSupportDirectory: { URL(fileURLWithPath: "/local") },
+        ubiquityContainerURL: { _ in nil }
+      ),
+      discoveryService: LibraryDiscoveryService(
+        fileExists: { _ in false },
+        discoverCloud: { _, _, _ in throw TestError.couldNotOpenDatabase },
+        currentICloudIdentityTokenData: { nil },
+        legacyCandidateURLs: { [] }
+      ),
+      setupCoordinator: setup,
+      candidateHistoryStore: TestCandidateHistoryStore(),
       authorDescription: "test",
-      documentOpener: { _, _ in
-        didOpen = true
-        throw TestError.couldNotOpenDatabase
-      }
+      starterLibraryURL: { starter },
+      documentOpener: { _, _ in document }
     )
 
-    do {
-      _ = try await controller.openSelectedLibrary()
-      XCTFail("Expected setup to be required")
-    } catch LibraryControllerError.setupRequired {
-      // Expected.
-    } catch {
-      XCTFail("Unexpected error: \(error)")
-    }
+    let session = try await controller.openSelectedLibrary()
 
-    XCTAssertFalse(didOpen)
-    guard case .setupRequired = controller.state else {
-      return XCTFail("Expected setup-required state")
-    }
+    XCTAssertEqual(session.location, .local)
+    XCTAssertEqual(setup.initializedSources, [starter])
+    XCTAssertEqual(store.selection, LibrarySelection(location: .local, isSetupComplete: true))
+  }
+
+  func testFirstLaunchImportsRestoredDocumentIntoICloud() async throws {
+    let restored = URL(fileURLWithPath: "/legacy/notes.libnotes")
+    let setup = TestLibrarySetupCoordinator()
+    let controller = makeAutomaticSetupController(setup: setup)
+    controller.setRestoredDocument(restored)
+
+    let session = try await controller.openSelectedLibrary()
+
+    XCTAssertEqual(session.location, .iCloud)
+    XCTAssertEqual(setup.initializedSources, [restored])
+    XCTAssertTrue(session.recoveryCandidates.isEmpty)
+  }
+
+  func testUnreadableLegacyDocumentFallsBackToStarterContent() async throws {
+    let restored = URL(fileURLWithPath: "/legacy/missing.libnotes")
+    let setup = TestLibrarySetupCoordinator(unreadableSource: restored)
+    let controller = makeAutomaticSetupController(setup: setup)
+    controller.setRestoredDocument(restored)
+
+    let session = try await controller.openSelectedLibrary()
+
+    XCTAssertEqual(session.location, .iCloud)
+    XCTAssertEqual(setup.initializedSources, [restored, URL(fileURLWithPath: "/bundle/library.libnotes")])
+    XCTAssertTrue(session.recoveryCandidates.isEmpty)
+  }
+
+  private func makeAutomaticSetupController(setup: TestLibrarySetupCoordinator) -> LibraryController {
+    makeLaunchController(
+      selectionStore: InMemoryLibrarySelectionStore(selection: nil),
+      discoveryService: LibraryDiscoveryService(
+        fileExists: { _ in false },
+        discoverCloud: { _, _, _ in LibraryCloudDiscovery(canonicalURL: nil, duplicateURLs: []) },
+        currentICloudIdentityTokenData: { Data([1]) },
+        legacyCandidateURLs: { [] }
+      ),
+      setupCoordinator: setup,
+      documentOpener: { url, _ in try FakeLibraryDocument(fileURL: url) }
+    )
   }
 
   func testUnavailableSelectedLocationShowsRecoveryWithoutOpeningDocument() async {
@@ -941,14 +988,18 @@ private final class TestLibraryWidgetProjectionManager: LibraryWidgetProjectionM
 private final class TestLibrarySetupCoordinator: LibrarySetupCoordinating {
   init(
     pending: LibrarySetupOperation? = nil,
-    initializeGate: SetupOperationGate? = nil
+    initializeGate: SetupOperationGate? = nil,
+    unreadableSource: URL? = nil
   ) {
     self.pending = pending
     self.initializeGate = initializeGate
+    self.unreadableSource = unreadableSource
   }
 
   private var pending: LibrarySetupOperation?
   private let initializeGate: SetupOperationGate?
+  private let unreadableSource: URL?
+  private(set) var initializedSources: [URL] = []
   private(set) var initializeCount = 0
   private(set) var resumeCount = 0
   private(set) var completedOperationID: UUID?
@@ -959,9 +1010,14 @@ private final class TestLibrarySetupCoordinator: LibrarySetupCoordinating {
     from sourceURL: URL,
     at destinationURL: URL,
     location: LibraryStorageLocation,
-    iCloudIdentityTokenData: Data?
+    iCloudIdentityTokenData: Data?,
+    adoptExistingDestination: Bool
   ) async throws -> LibrarySetupOperation {
     initializeCount += 1
+    initializedSources.append(sourceURL)
+    if sourceURL == unreadableSource {
+      throw LibrarySetupError.sourceUnavailable(CocoaError(.fileReadNoSuchFile))
+    }
     if let initializeGate {
       return try await initializeGate.wait()
     }

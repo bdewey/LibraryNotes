@@ -640,7 +640,8 @@ private final class MoveUnavailableSetupCoordinator: LibrarySetupCoordinating {
     from sourceURL: URL,
     at destinationURL: URL,
     location: LibraryStorageLocation,
-    iCloudIdentityTokenData: Data?
+    iCloudIdentityTokenData: Data?,
+    adoptExistingDestination: Bool
   ) async throws -> LibrarySetupOperation {
     throw LibraryControllerError.setupNotAvailable
   }
