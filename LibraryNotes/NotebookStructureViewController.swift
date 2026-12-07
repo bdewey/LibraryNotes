@@ -332,14 +332,6 @@ extension NotebookStructureViewController: UICollectionViewDelegate {
 
 // MARK: - Private
 
-private extension UIBarButtonItem {
-  static func documentBrowser() -> UIBarButtonItem {
-    let button = UIBarButtonItem(title: "Open", style: .plain, target: nil, action: #selector(AppCommands.openNewFile))
-    button.accessibilityIdentifier = "open-files"
-    return button
-  }
-}
-
 private extension NotebookStructureViewController {
   func configureToolbar() {
     var toolbarItems: [UIBarButtonItem] = [.flexibleSpace()]

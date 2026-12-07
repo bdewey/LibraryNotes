@@ -9,11 +9,13 @@ import UniformTypeIdentifiers
 struct DocumentPickerView: UIViewControllerRepresentable {
   var contentTypes: [UTType]
   var openAsCopy: Bool = true
+  var allowsMultipleSelection: Bool = false
   var action: ([URL]) -> Void
 
   func makeUIViewController(context: Context) -> some UIViewController {
     let documentPicker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: openAsCopy)
     documentPicker.delegate = context.coordinator
+    documentPicker.allowsMultipleSelection = allowsMultipleSelection
     return documentPicker
   }
 

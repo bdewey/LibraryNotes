@@ -8,6 +8,30 @@
 	<array>
 		<dict>
 			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>iCloud</string>
+			<key>FooterText</key>
+			<string>Keep your Dogeared library in iCloud so your notes and study progress stay up to date across your devices. Turning off sync keeps a copy on this device and leaves your library in iCloud for your other devices.</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>Sync Library with iCloud</string>
+			<key>Key</key>
+			<string>syncLibraryWithICloud</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>General</string>
+		</dict>
+		<dict>
+			<key>Type</key>
 			<string>PSToggleSwitchSpecifier</string>
 			<key>Title</key>
 			<string>Enable experimental features</string>

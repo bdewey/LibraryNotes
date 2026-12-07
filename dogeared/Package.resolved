@@ -33,8 +33,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/bdewey/KeyValueCRDT",
       "state" : {
-        "revision" : "1813a268daaac8f9a972633b52c70b0f09b8a1ee",
-        "version" : "1.4.0"
+        "revision" : "0126d0975893e1a6c8c89a9ac47f2e3730376055",
+        "version" : "1.4.3"
       }
     },
     {

@@ -35,8 +35,7 @@ public final class StudyViewController: UIViewController {
   }
 
   @objc private func finishStudySession() {
-    studySession.studySessionEndDate = Date()
-    delegate?.studyViewController(self, didFinishSession: studySession)
+    finishAndNotifyDelegate()
     dismiss(animated: true, completion: nil)
   }
 
@@ -52,6 +51,26 @@ public final class StudyViewController: UIViewController {
   let database: NoteDatabase
 
   private weak var delegate: StudyViewControllerDelegate?
+  private var didSubmitResults = false
+
+  /// Returns answered results so a library-location transition can save them before invalidating this session.
+  func pendingResultsForLibraryTransition() -> StudySession? {
+    guard !didSubmitResults else { return nil }
+    var pendingResults = studySession
+    pendingResults.studySessionEndDate = Date()
+    return pendingResults
+  }
+
+  func markPendingResultsSubmitted() {
+    didSubmitResults = true
+    studySession.studySessionEndDate = Date()
+  }
+
+  private func finishAndNotifyDelegate() {
+    guard let completedSession = pendingResultsForLibraryTransition() else { return }
+    markPendingResultsSubmitted()
+    delegate?.studyViewController(self, didFinishSession: completedSession)
+  }
 
   /// Just holds the "correct" versus "incorrect" color whilst swiping
   private lazy var colorWashView: UIView = {
@@ -425,9 +444,8 @@ public final class StudyViewController: UIViewController {
     studySession.recordAnswer(correct: correct)
     configureUI(animated: true) {
       if self.studySession.remainingPrompts == 0 {
-        self.studySession.studySessionEndDate = Date()
         DispatchQueue.main.asyncAfter(deadline: DispatchTime.now() + 0.5) {
-          self.delegate?.studyViewController(self, didFinishSession: self.studySession)
+          self.finishAndNotifyDelegate()
           self.dismiss(animated: true, completion: nil)
         }
       }
@@ -506,8 +524,7 @@ extension StudyViewController: UIAdaptivePresentationControllerDelegate {
   public func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
     Logger.shared.info("Dismissing study view controller")
     if !UIApplication.isSimulator {
-      studySession.studySessionEndDate = Date()
-      delegate?.studyViewController(self, didFinishSession: studySession)
+      finishAndNotifyDelegate()
     }
   }
 }

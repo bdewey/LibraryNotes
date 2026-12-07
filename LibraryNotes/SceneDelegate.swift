@@ -4,25 +4,45 @@ import Algorithms
 import LibraryNotesCore
 import os
 import UIKit
-import UniformTypeIdentifiers
 
 private extension Logger {
   static var sceneDelegate: Logger { Logger(subsystem: Bundle.main.bundleIdentifier!, category: "SceneDelegate") }
 }
 
-/// The activities that this app knows how to handle.
 enum LibraryNotesActivityType: String {
-  /// Open a specific library
+  case legacyOpenNotebook = "org.brians-brain.GrailDiary.OpenNotebook"
   case openLibrary = "org.brians-brain.LibraryNotes.OpenLibrary"
-
-  /// Start a new study session.
   case studySession = "org.brians-brain.LibraryNotes.StudySession"
-
-  /// Show random quotes
   case showRandomQuotes = "org.brians-brain.LibraryNotes.RandomQuotes"
-
-  /// Open the preferred library at a quote selected by the widget.
   case quoteOfTheDay = "org.brians-brain.LibraryNotes.QuoteOfTheDay"
+}
+
+enum LibrarySceneRoute {
+  case notebook(restorationActivity: NSUserActivity?, selection: (Note.Identifier, String)?)
+  case study(NSUserActivity.StudyTarget)
+  case randomQuotes([ContentIdentifier])
+}
+
+struct LibrarySceneRouteRequest {
+  let route: LibrarySceneRoute
+  let legacyLibraryURL: URL?
+}
+
+@MainActor
+final class LibrarySceneRouteQueue {
+  private var pendingRoute: LibrarySceneRoute?
+  private(set) var deliveryCount = 0
+
+  func enqueue(_ route: LibrarySceneRoute) {
+    pendingRoute = route
+  }
+
+  func consume() -> LibrarySceneRoute? {
+    guard let pendingRoute else { return nil }
+    self.pendingRoute = nil
+    deliveryCount += 1
+    return pendingRoute
+  }
 }
 
 extension NSUserActivity {
@@ -34,19 +54,17 @@ extension NSUserActivity {
     static let selectedText = "org.brians-brain.LibraryNotes.SelectedText"
   }
 
-  /// A "thing" that can be studied in a notebook.
   enum StudyTarget {
-    /// An entire section of a notebook.
     case focusStructure(NotebookStructureViewController.StructureIdentifier)
-
-    /// A single note in a notebook.
     case note(Note.Identifier)
 
     init?(rawValue: String) {
-      if let focusStructureString = rawValue.suffixIfHasPrefix("focus-structure:"), let focusStructure = NotebookStructureViewController.StructureIdentifier(rawValue: focusStructureString) {
-        self = .focusStructure(focusStructure)
-      } else if let noteIdentifier = rawValue.suffixIfHasPrefix("note-identifier:") {
-        self = .note(noteIdentifier)
+      if let value = rawValue.suffixIfHasPrefix("focus-structure:"),
+         let structure = NotebookStructureViewController.StructureIdentifier(rawValue: value)
+      {
+        self = .focusStructure(structure)
+      } else if let identifier = rawValue.suffixIfHasPrefix("note-identifier:") {
+        self = .note(identifier)
       } else {
         return nil
       }
@@ -62,31 +80,29 @@ extension NSUserActivity {
     }
   }
 
-  /// Creates an ``NSUserActivity`` for opening the library at ``url``.
-  static func openLibrary(at url: URL) throws -> NSUserActivity {
-    let urlData = try url.bookmarkData()
+  static func libraryWindow() -> NSUserActivity {
     let activity = NSUserActivity(activityType: LibraryNotesActivityType.openLibrary.rawValue)
-    activity.title = "Open Library"
-    activity.addUserInfoEntries(from: [UserInfoKey.documentURL: urlData])
+    activity.title = "Dogeared Library"
     return activity
   }
 
-  /// Gets the URL of the library to open.
-  var libraryURL: URL {
-    get throws {
-      guard let urlData = userInfo?[UserInfoKey.documentURL] as? Data else {
-        throw GenericLocalizedError(errorDescription: "Activity does not have \(UserInfoKey.documentURL)")
-      }
-      var isStale = false
-      return try URL(resolvingBookmarkData: urlData, bookmarkDataIsStale: &isStale)
-    }
+  /// Compatibility activity used by older versions and as a first-run adoption hint.
+  static func openLibrary(at url: URL) throws -> NSUserActivity {
+    let activity = libraryWindow()
+    try activity.addUserInfoEntries(from: [UserInfoKey.documentURL: url.bookmarkData()])
+    return activity
+  }
+
+  var legacyLibraryURL: URL? {
+    guard let data = userInfo?[UserInfoKey.documentURL] as? Data else { return nil }
+    var isStale = false
+    return try? URL(resolvingBookmarkData: data, bookmarkDataIsStale: &isStale)
   }
 
   var quoteIdentifiers: [ContentIdentifier] {
     get throws {
-      guard
-        let data = userInfo?[UserInfoKey.quoteIdentifiers] as? Data,
-        let identifiers = try? JSONDecoder().decode([ContentIdentifier].self, from: data)
+      guard let data = userInfo?[UserInfoKey.quoteIdentifiers] as? Data,
+            let identifiers = try? JSONDecoder().decode([ContentIdentifier].self, from: data)
       else {
         throw GenericLocalizedError(errorDescription: "Activity does not have \(UserInfoKey.quoteIdentifiers)")
       }
@@ -94,365 +110,408 @@ extension NSUserActivity {
     }
   }
 
-  /// The "thing" this activity says we should study.
   var studyTarget: StudyTarget {
     get throws {
-      guard
-        let rawValue = userInfo?[UserInfoKey.focusStructure] as? String,
-        let studyTarget = StudyTarget(rawValue: rawValue)
+      guard let rawValue = userInfo?[UserInfoKey.focusStructure] as? String,
+            let studyTarget = StudyTarget(rawValue: rawValue)
       else {
-        throw GenericLocalizedError(errorDescription: "Could not get focusStructure from activity")
+        throw GenericLocalizedError(errorDescription: "Could not get study target from activity")
       }
       return studyTarget
     }
   }
 
-  /// Constructs an `NSUserActivity` for studying a target in a database.
-  static func studySession(databaseURL: URL, studyTarget: StudyTarget) throws -> NSUserActivity {
+  static func studySession(studyTarget: StudyTarget) -> NSUserActivity {
     let activity = NSUserActivity(activityType: LibraryNotesActivityType.studySession.rawValue)
-    activity.requiredUserInfoKeys = [UserInfoKey.documentURL, UserInfoKey.focusStructure]
-    let bookmarkData = try databaseURL.bookmarkData()
-    activity.addUserInfoEntries(from: [
-      UserInfoKey.documentURL: bookmarkData,
-      UserInfoKey.focusStructure: studyTarget.rawValue,
-    ])
+    activity.requiredUserInfoKeys = [UserInfoKey.focusStructure]
+    activity.addUserInfoEntries(from: [UserInfoKey.focusStructure: studyTarget.rawValue])
     return activity
   }
 
-  static func showRandomQuotes(databaseURL: URL, quoteIdentifiers: [ContentIdentifier]) throws -> NSUserActivity {
+  static func showRandomQuotes(quoteIdentifiers: [ContentIdentifier]) throws -> NSUserActivity {
     let activity = NSUserActivity(activityType: LibraryNotesActivityType.showRandomQuotes.rawValue)
-    activity.requiredUserInfoKeys = [UserInfoKey.documentURL, UserInfoKey.quoteIdentifiers]
-    let bookmarkData = try databaseURL.bookmarkData()
-    let identifierData = try JSONEncoder().encode(quoteIdentifiers)
-    activity.addUserInfoEntries(from: [
-      UserInfoKey.documentURL: bookmarkData,
-      UserInfoKey.quoteIdentifiers: identifierData,
+    activity.requiredUserInfoKeys = [UserInfoKey.quoteIdentifiers]
+    try activity.addUserInfoEntries(from: [
+      UserInfoKey.quoteIdentifiers: JSONEncoder().encode(quoteIdentifiers),
     ])
     return activity
   }
 
   static func quoteOfTheDay(url: URL, store: QuoteWidgetStore = QuoteWidgetStore()) throws -> NSUserActivity {
     let deepLink = try QuoteWidgetDeepLink(url: url)
-    let bookmarkData = try store.preferredLibraryBookmarkData()
     let activity = NSUserActivity(activityType: LibraryNotesActivityType.quoteOfTheDay.rawValue)
     activity.title = "Quote of the Day"
-    var userInfo: [String: Any] = [UserInfoKey.documentURL: bookmarkData]
+    var userInfo: [String: Any] = [:]
     if let candidate = try? store.readCandidates().first(where: {
       $0.noteId == deepLink.noteId && $0.quoteKey == deepLink.quoteKey
     }) {
-      Logger.sceneDelegate.info(
-        "Resolved widget quote: note=\(candidate.noteId), quoteKey=\(candidate.quoteKey), selectedTextLength=\(candidate.selectedText.utf16.count)"
-      )
       userInfo[UserInfoKey.noteIdentifier] = candidate.noteId
       userInfo[UserInfoKey.selectedText] = candidate.selectedText
     } else {
-      Logger.sceneDelegate.warning(
-        "Widget quote was not found in the cache: note=\(deepLink.noteId), quoteKey=\(deepLink.quoteKey); opening the library without a selection"
-      )
+      Logger.sceneDelegate.warning("Widget quote was not found in the local cache; opening the active library")
     }
     activity.addUserInfoEntries(from: userInfo)
     return activity
   }
 
   var quoteOfTheDaySelection: (noteIdentifier: Note.Identifier, selectedText: String)? {
-    guard
-      let noteIdentifier = userInfo?[UserInfoKey.noteIdentifier] as? String,
-      let selectedText = userInfo?[UserInfoKey.selectedText] as? String
+    guard let noteIdentifier = userInfo?[UserInfoKey.noteIdentifier] as? String,
+          let selectedText = userInfo?[UserInfoKey.selectedText] as? String
     else {
       return nil
     }
     return (noteIdentifier, selectedText)
   }
+
+  var librarySceneRouteRequest: LibrarySceneRouteRequest? {
+    guard let type = LibraryNotesActivityType(rawValue: activityType) else { return nil }
+    switch type {
+    case .legacyOpenNotebook, .openLibrary:
+      return LibrarySceneRouteRequest(
+        route: .notebook(restorationActivity: self, selection: nil),
+        legacyLibraryURL: legacyLibraryURL
+      )
+    case .studySession:
+      guard let target = try? studyTarget else { return nil }
+      return LibrarySceneRouteRequest(route: .study(target), legacyLibraryURL: legacyLibraryURL)
+    case .showRandomQuotes:
+      guard let identifiers = try? quoteIdentifiers else { return nil }
+      return LibrarySceneRouteRequest(route: .randomQuotes(identifiers), legacyLibraryURL: legacyLibraryURL)
+    case .quoteOfTheDay:
+      let selection = quoteOfTheDaySelection.map { ($0.noteIdentifier, $0.selectedText) }
+      return LibrarySceneRouteRequest(
+        route: .notebook(restorationActivity: nil, selection: selection),
+        legacyLibraryURL: legacyLibraryURL
+      )
+    }
+  }
 }
 
 @objc final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   var window: UIWindow?
-  var studyWindow: UIWindow?
-
-  /// The currently open database
-  var database: NoteDatabase?
-  /// The top-level UISplitViewController that is showing the note contents.
+  private(set) var libraryController: LibraryController?
   var topLevelViewController: NotebookViewController?
+
+  private let routeQueue = LibrarySceneRouteQueue()
+  private var scenePurpose: LibrarySceneRoute = .notebook(restorationActivity: nil, selection: nil)
 
   #if targetEnvironment(macCatalyst)
     let toolbarDelegate = ToolbarDelegate()
   #endif
 
   static var isUITesting: Bool = ProcessInfo.processInfo.arguments.contains("--uitesting")
+  static var isUnitTesting: Bool {
+    ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+  }
 
   func scene(
     _ scene: UIScene,
     willConnectTo session: UISceneSession,
     options connectionOptions: UIScene.ConnectionOptions
   ) {
-    Logger.sceneDelegate.info("\(#function) Connecting a new scene to a scene session (self = \(String(describing: self))")
     guard let windowScene = scene as? UIWindowScene else { return }
     let window = UIWindow(windowScene: windowScene)
-    var isConfigured = false
-
-    for userActivity in connectionOptions.userActivities {
-      Logger.sceneDelegate.trace("Will consider connectionOptions.userActivity \(userActivity.activityType), isConfigured = \(isConfigured)")
-      isConfigured = isConfigured || configureWindow(window, userActivity: userActivity)
-      Logger.sceneDelegate.debug("Did consider connectionOptions.userActivity \(userActivity.activityType), isConfigured = \(isConfigured)")
+    if Self.isUnitTesting {
+      let viewController = UIViewController()
+      viewController.view.backgroundColor = .grailBackground
+      window.rootViewController = viewController
+      window.makeKeyAndVisible()
+      self.window = window
+      return
     }
-    for urlContext in connectionOptions.urlContexts where !isConfigured {
-      do {
-        let activity = if urlContext.url.scheme?.lowercased() == QuoteWidgetDeepLink.scheme {
-          try NSUserActivity.quoteOfTheDay(url: urlContext.url)
-        } else {
-          try NSUserActivity.openLibrary(at: urlContext.url)
-        }
-        isConfigured = configureWindow(window, userActivity: activity)
-      } catch {
-        Logger.sceneDelegate.error("Could not handle incoming URL: \(error.localizedDescription)")
+
+    libraryController = (UIApplication.shared.delegate as? AppDelegate)?.libraryController
+    let restoredDocumentURLs = applicationRestorationURLs(including: session)
+    if let first = restoredDocumentURLs.first,
+       restoredDocumentURLs.allSatisfy({ LibraryDiscoveryService.refersToSameFile(first, $0) })
+    {
+      libraryController?.setRestoredDocument(first)
+    }
+
+    if let request = connectionOptions.userActivities.compactMap(\.librarySceneRouteRequest).first {
+      accept(request)
+    } else if let restoration = session.stateRestorationActivity,
+              let request = restoration.librarySceneRouteRequest
+    {
+      if restoration.activityType == LibraryNotesActivityType.legacyOpenNotebook.rawValue || request.legacyLibraryURL != nil {
+        // An old window's document might not be the library selected during migration.
+        routeQueue.enqueue(.notebook(restorationActivity: nil, selection: nil))
+      } else {
+        accept(request)
       }
-    }
-    if !isConfigured, let stateRestorationActivity = session.stateRestorationActivity {
-      Logger.sceneDelegate.debug("Attempting to restore state activity: \(stateRestorationActivity.activityType)")
-      isConfigured = configureWindow(window, userActivity: stateRestorationActivity)
-    }
-
-    if !isConfigured {
-      Logger.sceneDelegate.debug("Window has not yet been configured; creating document browser")
-      let browser = DocumentBrowserViewController(forOpening: [.kvcrdt, .libnotes])
-      window.rootViewController = browser
-      #if targetEnvironment(macCatalyst)
-        // Set up a custom toolbar.
-        let toolbar = NSToolbar(identifier: "main")
-        toolbar.displayMode = .iconOnly
-        toolbar.delegate = toolbarDelegate
-        toolbar.allowsUserCustomization = true
-        windowScene.titlebar?.toolbar = toolbar
-      #endif
+    } else if let context = connectionOptions.urlContexts.first {
+      accept(url: context.url)
+    } else {
+      routeQueue.enqueue(scenePurpose)
     }
 
+    configureDefaultLibraryHost(window)
+    configureToolbar(for: windowScene)
     window.makeKeyAndVisible()
     self.window = window
   }
 
-  func configureWindow(_ window: UIWindow, userActivity: NSUserActivity) -> Bool {
-    guard let activityType = LibraryNotesActivityType(rawValue: userActivity.activityType) else {
-      Logger.sceneDelegate.error("Unexpected activity type: \(userActivity.activityType)")
-      return false
-    }
-    switch activityType {
-    case .openLibrary:
-      return configureLibraryWindow(window, userActivity: userActivity)
-    case .studySession:
-      return configureStudySessionWindow(window, userActivity: userActivity)
-    case .showRandomQuotes:
-      return configureQuotesWindow(window, userActivity: userActivity)
-    case .quoteOfTheDay:
-      return configureQuoteOfTheDayWindow(window, userActivity: userActivity)
-    }
+  private func applicationRestorationURLs(including session: UISceneSession) -> [URL] {
+    UIApplication.shared.openSessions.union([session]).compactMap { $0.stateRestorationActivity?.legacyLibraryURL }
   }
 
-  func configureQuoteOfTheDayWindow(_ window: UIWindow, userActivity: NSUserActivity) -> Bool {
-    guard let url = try? userActivity.libraryURL else { return false }
-    configureLibraryWindow(window, url: url, selection: userActivity.quoteOfTheDaySelection)
-    return true
+  private func accept(_ request: LibrarySceneRouteRequest) {
+    if let legacyLibraryURL = request.legacyLibraryURL {
+      libraryController?.registerLegacyCandidate(legacyLibraryURL)
+    }
+    scenePurpose = request.route
+    routeQueue.enqueue(request.route)
   }
 
-  func configureQuotesWindow(_ window: UIWindow, userActivity: NSUserActivity) -> Bool {
-    guard let url = try? userActivity.libraryURL else {
-      return false
-    }
-    Logger.sceneDelegate.info("Showing random quotes from \"\(url.path)\"")
-    #if targetEnvironment(macCatalyst)
-      window.windowScene?.title = "Random Quotes"
-    #endif
-    Task {
+  func sceneDidBecomeActive(_ scene: UIScene) {
+    guard libraryController != nil else { return }
+    (UIApplication.shared.delegate as? AppDelegate)?.applyLibrarySyncPreference()
+  }
+
+  private func accept(url: URL) {
+    if url.scheme?.lowercased() == QuoteWidgetDeepLink.scheme {
       do {
-        let document = try await NoteDatabaseDocumentWrapper(fileURL: url, authorDescription: UIDevice.current.name)
-        let quotesViewController = QuotesViewController(database: document.database)
-        quotesViewController.quoteIdentifiers = try userActivity.quoteIdentifiers
-        window.rootViewController = UINavigationController(rootViewController: quotesViewController)
+        if let request = try NSUserActivity.quoteOfTheDay(url: url).librarySceneRouteRequest {
+          accept(request)
+        }
       } catch {
-        Logger.shared.error("Error creating quotes view controller: \(error)")
+        Logger.sceneDelegate.error("Could not handle widget URL: \(error)")
       }
+    } else {
+      libraryController?.registerLegacyCandidate(url)
+      routeQueue.enqueue(.notebook(restorationActivity: nil, selection: nil))
     }
-    return true
   }
 
-  func configureLibraryWindow(_ window: UIWindow, userActivity: NSUserActivity) -> Bool {
-    guard let url = try? userActivity.libraryURL else {
-      return false
+  private func configureDefaultLibraryHost(_ window: UIWindow) {
+    guard let libraryController else {
+      let unavailable = UIViewController()
+      unavailable.view.backgroundColor = .grailBackground
+      window.rootViewController = unavailable
+      return
     }
-    configureLibraryWindow(window, url: url)
-    return true
+    window.rootViewController = LibraryHostViewController(libraryController: libraryController) { [weak self] session in
+      guard let self else { return UIViewController() }
+      let route = routeQueue.consume() ?? .notebook(restorationActivity: nil, selection: nil)
+      return makeReadyViewController(session: session, route: route)
+    }
   }
 
-  private func configureLibraryWindow(
-    _ window: UIWindow,
-    url: URL,
-    selection: (noteIdentifier: Note.Identifier, selectedText: String)? = nil
-  ) {
-    Logger.sceneDelegate.info("Opening document at \"\(url.path)\"")
+  func makeReadyViewController(session: LibrarySession, route: LibrarySceneRoute) -> UIViewController {
+    scenePurpose = route
+    topLevelViewController = nil
+
+    switch route {
+    case .notebook(let restorationActivity, let selection):
+      let notebook = NotebookViewController(database: session.database)
+      notebook.modalPresentationStyle = .fullScreen
+      notebook.modalTransitionStyle = .crossDissolve
+      notebook.view.tintColor = .systemOrange
+      if let restorationActivity {
+        notebook.configure(with: restorationActivity)
+      }
+      if let selection {
+        notebook.pushNoteWhenVisible(with: selection.0, selectedText: selection.1)
+      }
+      topLevelViewController = notebook
+      return notebook
+    case .randomQuotes(let identifiers):
+      let quotes = QuotesViewController(database: session.database)
+      quotes.quoteIdentifiers = identifiers
+      quotes.title = "Random Quotes"
+      return UINavigationController(rootViewController: quotes)
+    case .study(let target):
+      return LibraryStudyRouteViewController(
+        database: session.database,
+        target: target,
+        isSessionCurrent: { [weak libraryController] in
+          libraryController?.isCurrent(generation: session.generation) == true
+        }
+      )
+    }
+  }
+
+  private func configureToolbar(for windowScene: UIWindowScene) {
     #if targetEnvironment(macCatalyst)
-      window.windowScene?.title = url.deletingPathExtension().lastPathComponent
-      window.windowScene?.titlebar?.representedURL = url
-
-      // Set up a custom toolbar.
       let toolbar = NSToolbar(identifier: "main")
       toolbar.displayMode = .iconOnly
       toolbar.delegate = toolbarDelegate
       toolbar.allowsUserCustomization = true
-      window.windowScene?.titlebar?.toolbar = toolbar
+      windowScene.titlebar?.toolbar = toolbar
+      windowScene.titlebar?.representedURL = nil
     #endif
-    Task {
-      do {
-        let document: NoteDatabaseDocumentWrapper
-        if url.pathExtension == UTType.libnotes.preferredFilenameExtension || url.pathExtension == "kvcrdt" {
-          document = try await NoteDatabaseDocumentWrapper(fileURL: url, authorDescription: UIDevice.current.name)
-        } else {
-          throw CocoaError(CocoaError.fileReadUnsupportedScheme)
-        }
-        Logger.sceneDelegate.info("Using document at \(document.fileURL)")
-        let properties: [String: String] = [
-          "documentState": String(describing: document.documentState),
-        ]
-        Logger.sceneDelegate.info("In open completion handler. \(properties)")
-        let viewController = NotebookViewController(database: document.database)
-        viewController.modalPresentationStyle = .fullScreen
-        viewController.modalTransitionStyle = .crossDissolve
-        viewController.view.tintColor = .systemOrange
-        window.rootViewController = viewController
-        if let selection {
-          viewController.pushNoteWhenVisible(
-            with: selection.noteIdentifier,
-            selectedText: selection.selectedText
-          )
-        }
-      } catch {
-        Logger.shared.error("Error opening window: \(error)")
-      }
-    }
-  }
-
-  func configureStudySessionWindow(_ window: UIWindow, userActivity: NSUserActivity) -> Bool {
-    guard let databaseURL = try? userActivity.libraryURL, let studyTarget = try? userActivity.studyTarget else {
-      return false
-    }
-    window.windowScene?.title = "Review \(databaseURL.deletingPathExtension().lastPathComponent)"
-    if let sizeRestrictions = window.windowScene?.sizeRestrictions {
-      sizeRestrictions.minimumSize = CGSize(width: 500, height: 400)
-      sizeRestrictions.maximumSize = CGSize(width: 500, height: 400)
-      if #available(macCatalyst 16.0, *) {
-        sizeRestrictions.allowsFullScreen = false
-      }
-    }
-    Task {
-      do {
-        let document = try await NoteDatabaseDocumentWrapper(fileURL: databaseURL, authorDescription: UIDevice.current.name)
-        let database = document.database
-        var noteIdentifiers: [Note.Identifier]?
-        switch studyTarget {
-        case .note(let identifier):
-          noteIdentifiers = [identifier]
-        case .focusStructure(let structureIdentifier):
-          for try await noteIdentifierRecords in database.noteIdentifiersPublisher(structureIdentifier: structureIdentifier, sortOrder: .creationTimestamp, groupByYearRead: false, searchTerm: nil).values {
-            noteIdentifiers = noteIdentifierRecords.map(\.noteIdentifier)
-            break
-          }
-        }
-        guard let noteIdentifiers else { return }
-        let studySession = try database.studySession(noteIdentifiers: Set(noteIdentifiers), date: .now).shuffling().ensuringUniquePromptCollections().limiting(to: 20)
-        let studyViewController = StudyViewController(studySession: studySession, database: database, delegate: self)
-        studyViewController.view.backgroundColor = .grailBackground
-        window.rootViewController = studyViewController
-        self.studyWindow = window
-      } catch {
-        Logger.shared.error("Error configuring study session: \(error)")
-      }
-    }
-    return true
   }
 
   func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
-    guard let urlContext = URLContexts.first else {
-      Logger.sceneDelegate.warning("\(#function) Nothing to open")
+    guard let url = URLContexts.first?.url else { return }
+    if url.scheme?.lowercased() == QuoteWidgetDeepLink.scheme,
+       let notebook = topLevelViewController,
+       let activity = try? NSUserActivity.quoteOfTheDay(url: url)
+    {
+      if let selection = activity.quoteOfTheDaySelection {
+        notebook.pushNoteWhenVisible(with: selection.noteIdentifier, selectedText: selection.selectedText)
+      }
       return
     }
-    do {
-      if urlContext.url.scheme?.lowercased() == QuoteWidgetDeepLink.scheme {
-        guard let window else {
-          Logger.sceneDelegate.error("\(#function): The current scene does not have a window")
-          return
-        }
-        let activity = try NSUserActivity.quoteOfTheDay(url: urlContext.url)
-        Logger.sceneDelegate.info("\(#function) Opening quote in the current scene: \(urlContext.url)")
-        _ = configureWindow(window, userActivity: activity)
-      } else {
-        let activity = try NSUserActivity.openLibrary(at: urlContext.url)
-        Logger.sceneDelegate.info("\(#function) Creating new scene to open \(urlContext.url)")
-        UIApplication.shared.requestSceneSessionActivation(nil, userActivity: activity, options: nil)
-      }
-    } catch {
-      Logger.sceneDelegate.error("\(#function): Error handling URL: \(error)")
+    accept(url: url)
+    if let window {
+      configureDefaultLibraryHost(window)
     }
   }
 
-  private func configureWindowScene(_ windowScene: UIWindowScene, browserConfigurationBlock: @escaping (DocumentBrowserViewController) async throws -> Void) {
-    let window = UIWindow(windowScene: windowScene)
-    let browser = DocumentBrowserViewController(forOpening: [.kvcrdt, .libnotes])
-
-    window.rootViewController = browser
-    window.makeKeyAndVisible()
-
-    Task {
-      do {
-        try await browserConfigurationBlock(browser)
-      } catch {
-        Logger.sceneDelegate.error("\(#function) Error configuring browser: \(error)")
-      }
-      self.window = window
-      UITableView.appearance().backgroundColor = .grailGroupedBackground
+  func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+    guard let request = userActivity.librarySceneRouteRequest else { return }
+    accept(request)
+    if let window {
+      configureDefaultLibraryHost(window)
     }
-  }
-
-  /// A URL to open on the launch of the app.
-  private var firstLaunchURL: URL? {
-    if Self.isUITesting {
-      return FileManager.default.temporaryDirectory
-        .appendingPathComponent(UUID().uuidString)
-        .appendingPathExtension(UTType.libnotes.preferredFilenameExtension ?? "kvcrdt")
-    }
-    if !UserDefaults.standard.hasRunBefore, let starterLibrary = Bundle.main.url(forResource: "library", withExtension: "libnotes") {
-      UserDefaults.standard.hasRunBefore = true
-      do {
-        let documentsDirectoryURL = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        let destinationURL = documentsDirectoryURL.appendingPathComponent(starterLibrary.lastPathComponent)
-        if FileManager.default.fileExists(atPath: destinationURL.path) {
-          return destinationURL
-        }
-        try FileManager.default.copyItem(at: starterLibrary, to: destinationURL)
-        return destinationURL
-      } catch {
-        Logger.sceneDelegate.error("Unexpected error creating starter library: \(error)")
-      }
-    }
-    return nil
   }
 
   func sceneWillResignActive(_ scene: UIScene) {
-    guard let browser = window?.rootViewController as? DocumentBrowserViewController else {
-      Logger.sceneDelegate.debug("Taking early exit from sceneWillResignActive. Why?")
-      return
+    scene.userActivity = makeRestorationActivity()
+    Task { [weak self] in
+      do {
+        Logger.documentIO.info("Scene resigning active requested pending library edits be saved")
+        try await self?.libraryController?.commitPendingEditsAndSave()
+      } catch {
+        Logger.sceneDelegate.error("Could not commit and save before backgrounding: \(error)")
+      }
     }
-    Logger.sceneDelegate.info("Saving user activity for sceneWillResignActive")
-    scene.userActivity = browser.makeUserActivity()
   }
 
   func stateRestorationActivity(for scene: UIScene) -> NSUserActivity? {
-    scene.userActivity
+    makeRestorationActivity()
+  }
+
+  private func makeRestorationActivity() -> NSUserActivity? {
+    switch scenePurpose {
+    case .notebook:
+      let activity = NSUserActivity.libraryWindow()
+      topLevelViewController?.updateUserActivity(activity)
+      return activity
+    case .study(let target):
+      return NSUserActivity.studySession(studyTarget: target)
+    case .randomQuotes(let identifiers):
+      return try? NSUserActivity.showRandomQuotes(quoteIdentifiers: identifiers)
+    }
   }
 }
 
-extension SceneDelegate: StudyViewControllerDelegate {
+@MainActor
+final class LibraryStudyRouteViewController: UIViewController, StudyViewControllerDelegate {
+  let database: NoteDatabase
+
+  init(
+    database: NoteDatabase,
+    target: NSUserActivity.StudyTarget,
+    isSessionCurrent: @escaping @MainActor () -> Bool
+  ) {
+    self.database = database
+    self.target = target
+    self.isSessionCurrent = isSessionCurrent
+    super.init(nibName: nil, bundle: nil)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  private let target: NSUserActivity.StudyTarget
+  private let isSessionCurrent: @MainActor () -> Bool
+  private var loadTask: Task<Void, Never>?
+  private var activityIndicator: UIActivityIndicatorView?
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = .grailBackground
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500)) { [weak self] in
+      guard let self, children.isEmpty, isSessionCurrent() else { return }
+      showLoadingIndicator()
+    }
+    loadTask = Task { [weak self] in await self?.loadStudySession() }
+  }
+
+  private func showLoadingIndicator() {
+    let activity = UIActivityIndicatorView(style: .large)
+    activity.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+    activity.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin, .flexibleBottomMargin]
+    activity.startAnimating()
+    view.addSubview(activity)
+    activityIndicator = activity
+  }
+
+  deinit {
+    loadTask?.cancel()
+  }
+
+  private func loadStudySession() async {
+    do {
+      let noteIdentifiers: Set<Note.Identifier>
+      switch target {
+      case .note(let identifier):
+        noteIdentifiers = [identifier]
+      case .focusStructure(let structure):
+        var identifiers = Set<Note.Identifier>()
+        for try await records in database.noteIdentifiersPublisher(
+          structureIdentifier: structure,
+          sortOrder: .creationTimestamp,
+          groupByYearRead: false,
+          searchTerm: nil
+        ).values {
+          identifiers = Set(records.map(\.noteIdentifier))
+          break
+        }
+        noteIdentifiers = identifiers
+      }
+      guard !Task.isCancelled, isSessionCurrent() else { return }
+      let session = try database.studySession(noteIdentifiers: noteIdentifiers, date: .now)
+        .shuffling()
+        .ensuringUniquePromptCollections()
+        .limiting(to: 20)
+      let study = StudyViewController(studySession: session, database: database, delegate: self)
+      study.view.backgroundColor = .grailBackground
+      replaceContent(with: study)
+    } catch {
+      Logger.sceneDelegate.error("Could not create study session: \(error)")
+    }
+  }
+
+  private func replaceContent(with viewController: UIViewController) {
+    activityIndicator?.removeFromSuperview()
+    activityIndicator = nil
+    for child in children {
+      child.willMove(toParent: nil)
+      child.view.removeFromSuperview()
+      child.removeFromParent()
+    }
+    addChild(viewController)
+    viewController.view.frame = view.bounds
+    viewController.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    view.addSubview(viewController.view)
+    viewController.didMove(toParent: self)
+  }
+
+  func commitPendingResultsForLibraryTransition() throws {
+    guard let studyViewController = children.first(where: { $0 is StudyViewController }) as? StudyViewController,
+          let studySession = studyViewController.pendingResultsForLibraryTransition()
+    else {
+      return
+    }
+    try database.updateStudySessionResults(studySession, on: .now, buryRelatedPrompts: true)
+    studyViewController.markPendingResultsSubmitted()
+  }
+
   func studyViewController(_ studyViewController: StudyViewController, didFinishSession studySession: StudySession) {
-    guard let session = studyViewController.responderChainWindowScene?.session else { return }
-    try? studyViewController.database.updateStudySessionResults(studySession, on: .now, buryRelatedPrompts: true)
-    UIApplication.shared.requestSceneSessionDestruction(session, options: nil)
+    guard isSessionCurrent() else { return }
+    do {
+      try database.updateStudySessionResults(studySession, on: .now, buryRelatedPrompts: true)
+      if let session = responderChainWindowScene?.session {
+        UIApplication.shared.requestSceneSessionDestruction(session, options: nil)
+      }
+    } catch {
+      Logger.sceneDelegate.error("Could not save study results: \(error)")
+    }
   }
 }
 
@@ -467,12 +526,8 @@ extension SceneDelegate: StudyViewControllerDelegate {
     }
 
     func subIdentifierIndex(from subIdentifier: NSToolbarItem.Identifier) -> Int? {
-      guard subIdentifier.rawValue.hasPrefix(rawValue) else {
-        return nil
-      }
-      // Remove the prefix and dash
-      let suffixSubstring = subIdentifier.rawValue.dropFirst(rawValue.count + 1)
-      return Int(suffixSubstring)
+      guard subIdentifier.rawValue.hasPrefix(rawValue) else { return nil }
+      return Int(subIdentifier.rawValue.dropFirst(rawValue.count + 1))
     }
   }
 
@@ -490,7 +545,7 @@ extension SceneDelegate: StudyViewControllerDelegate {
 
   final class ToolbarDelegate: NSObject, NSToolbarDelegate {
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-      let groupIdentifier = NSToolbarItem.Identifier("org.brians-brain.center-item-groups")
+      let groupIdentifier = NSToolbarItem.Identifier.centerItemGroups
       let groupIdentifiers = SavingTextEditViewController.centerItemGroups.indices
         .map { groupIdentifier.subidentifier(index: $0) }
         .interspersed(with: .space)
@@ -503,14 +558,11 @@ extension SceneDelegate: StudyViewControllerDelegate {
       identifiers.append(contentsOf: groupIdentifiers)
       identifiers.append(.flexibleSpace)
       identifiers.append(.trailingItemGroups)
-
-      Logger.sceneDelegate.trace("\(#function) \(identifiers)")
       return identifiers
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-      Logger.sceneDelegate.trace("\(#function)")
-      return toolbarDefaultItemIdentifiers(toolbar)
+      toolbarDefaultItemIdentifiers(toolbar)
     }
 
     func toolbar(
@@ -518,24 +570,26 @@ extension SceneDelegate: StudyViewControllerDelegate {
       itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
       willBeInsertedIntoToolbar flag: Bool
     ) -> NSToolbarItem? {
-      Logger.sceneDelegate.trace("\(#function) -- \(itemIdentifier.rawValue)")
-      if let centerItemGroupIndex = NSToolbarItem.Identifier.centerItemGroups.subIdentifierIndex(from: itemIdentifier) {
-        let centerItemGroups = SavingTextEditViewController.centerItemGroups
-        guard centerItemGroups.indices.contains(centerItemGroupIndex) else {
-          return nil
-        }
-        return NSToolbarItemGroup(identifier: itemIdentifier, barButtonGroup: centerItemGroups[centerItemGroupIndex])
+      if let index = NSToolbarItem.Identifier.centerItemGroups.subIdentifierIndex(from: itemIdentifier) {
+        let groups = SavingTextEditViewController.centerItemGroups
+        guard groups.indices.contains(index) else { return nil }
+        return NSToolbarItemGroup(identifier: itemIdentifier, barButtonGroup: groups[index])
       }
       if itemIdentifier == .trailingItemGroups {
-        let barButtonItem = NotebookViewController.makeNewNoteButtonItem()
-        let toolbarItem = NSToolbarItem(itemIdentifier: itemIdentifier, barButtonItem: barButtonItem)
-        toolbarItem.toolTip = barButtonItem.title
+        let item = NotebookViewController.makeNewNoteButtonItem()
+        let toolbarItem = NSToolbarItem(itemIdentifier: itemIdentifier, barButtonItem: item)
+        toolbarItem.toolTip = item.title
         return toolbarItem
       }
       if itemIdentifier == .review {
-        let barButtonItem = UIBarButtonItem(title: "Review", image: UIImage(systemName: "sparkles.rectangle.stack"), target: nil, action: #selector(DocumentListViewController.performReview))
-        let toolbarItem = NSToolbarItem(itemIdentifier: itemIdentifier, barButtonItem: barButtonItem)
-        toolbarItem.toolTip = barButtonItem.title
+        let item = UIBarButtonItem(
+          title: "Review",
+          image: UIImage(systemName: "sparkles.rectangle.stack"),
+          target: nil,
+          action: #selector(NotebookViewController.performReview)
+        )
+        let toolbarItem = NSToolbarItem(itemIdentifier: itemIdentifier, barButtonItem: item)
+        toolbarItem.toolTip = item.title
         return toolbarItem
       }
       return nil

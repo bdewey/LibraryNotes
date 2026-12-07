@@ -58,7 +58,7 @@ public final class NotebookViewController: UISplitViewController {
   }
 
   /// The notebook we are viewing
-  private let database: NoteDatabase
+  let database: NoteDatabase
 
   /// Global cache
   private let coverImageCache: CoverImageCache
@@ -141,6 +141,7 @@ public final class NotebookViewController: UISplitViewController {
   private var isFirstAppearance = true
   private var hasAppeared = false
   private var pendingNoteNavigation: (noteIdentifier: Note.Identifier, selectedText: String)?
+  private var shouldShowMissingRestoredContentAlert = false
 
   override public func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
@@ -155,6 +156,10 @@ public final class NotebookViewController: UISplitViewController {
         pendingNoteNavigation.noteIdentifier,
         selectedText: pendingNoteNavigation.selectedText
       )
+    }
+    if shouldShowMissingRestoredContentAlert {
+      shouldShowMissingRestoredContentAlert = false
+      showMissingRestoredContentAlert()
     }
   }
 
@@ -278,10 +283,13 @@ public final class NotebookViewController: UISplitViewController {
   }
 
   override public func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-    if action == #selector(editOrInsertBookDetails) {
-      return secondaryViewController is SavingTextEditViewController
-    } else {
-      return super.canPerformAction(action, withSender: sender)
+    switch action {
+    case #selector(editOrInsertBookDetails):
+      secondaryViewController is SavingTextEditViewController
+    case #selector(checkForICloudChanges):
+      FileManager.default.isUbiquitousItem(at: database.fileURL)
+    default:
+      super.canPerformAction(action, withSender: sender)
     }
   }
 
@@ -391,8 +399,24 @@ public final class NotebookViewController: UISplitViewController {
         setSecondaryViewController(secondaryViewController, pushIfCollapsed: true)
       } catch {
         Logger.shared.error("Error recovering secondary view controller: \(error)")
+        showMissingRestoredContentAlert()
       }
     }
+  }
+
+  private func showMissingRestoredContentAlert() {
+    guard viewIfLoaded?.window != nil else {
+      shouldShowMissingRestoredContentAlert = true
+      return
+    }
+    guard presentedViewController == nil else { return }
+    let alert = UIAlertController(
+      title: "Note Unavailable",
+      message: "The restored note is no longer in this library.",
+      preferredStyle: .alert
+    )
+    alert.addAction(UIAlertAction(title: "OK", style: .default))
+    present(alert, animated: true)
   }
 }
 
@@ -432,7 +456,42 @@ public extension NotebookViewController {
       documentListViewController.selectPage(with: noteIdentifier)
     } catch {
       Logger.shared.error("Unexpected error getting note \(noteIdentifier): \(error)")
+      showMissingRestoredContentAlert()
     }
+  }
+}
+
+extension NotebookViewController {
+  @objc func checkForICloudChanges() {
+    documentListViewController.checkForICloudChanges()
+  }
+
+  @objc func importLibrary() {
+    documentListViewController.importBooks()
+  }
+
+  @objc func performReview() {
+    documentListViewController.performReview()
+  }
+
+  @objc func showRandomQuotes() {
+    documentListViewController.showRandomQuotes()
+  }
+
+  @objc func exportLibrary() {
+    documentListViewController.exportLibrary()
+  }
+
+  @objc func exportToCSV() {
+    documentListViewController.exportToCSV()
+  }
+
+  @objc func exportToZip() {
+    documentListViewController.exportToZip()
+  }
+
+  @objc func sendFeedback() {
+    documentListViewController.sendFeedback()
   }
 }
 

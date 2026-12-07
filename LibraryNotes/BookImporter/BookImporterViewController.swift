@@ -17,8 +17,17 @@ protocol BookImporterViewControllerDelegate: AnyObject {
 
 /// Displays a form that lets the user pick a file with book data to import and set parameters for the import job.
 final class BookImporterViewController: UIViewController {
-  init(database: NoteDatabase) {
+  init(
+    database: NoteDatabase,
+    nativeLibraryCoordinator: NativeLibraryTransferCoordinator? = nil
+  ) {
     self.bookImporter = BookImporter(database: database, apiKey: ApiKey.googleBooks)
+    self.nativeLibraryCoordinator = nativeLibraryCoordinator ?? NativeLibraryTransferCoordinator(
+      database: database,
+      commitPendingEdits: {
+        try UIApplication.shared.commitPendingLibraryEdits(for: database)
+      }
+    )
     super.init(nibName: nil, bundle: nil)
   }
 
@@ -30,6 +39,7 @@ final class BookImporterViewController: UIViewController {
   weak var delegate: BookImporterViewControllerDelegate?
   private lazy var importForm = UIHostingController(rootView: ImportForm(importAction: importBooks))
   private let bookImporter: BookImporter
+  private let nativeLibraryCoordinator: NativeLibraryTransferCoordinator
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -41,53 +51,105 @@ final class BookImporterViewController: UIViewController {
     }
   }
 
-  private func importBooks(importRequest: BookImportRequest<URL>) {
+  private func importBooks(importRequests: [BookImportRequest<URL>]) {
     Task {
-      let url = importRequest.item
-      Logger.shared.info("Importing books from \(importRequest.item)")
       do {
-        guard let importSource = try importRequest.importSource else {
-          throw CocoaError(.fileNoSuchFile)
-        }
-        switch importSource {
-        case .augmentedBooks(let books):
-          importBooks(books, importRequest: importRequest)
-        case .database(let url):
-          try await importDatabase(at: url)
+        for importRequest in importRequests {
+          let url = importRequest.item
+          Logger.shared.info("Importing from \(url)")
+          guard let importSource = try importRequest.importSource else {
+            throw CocoaError(.fileReadUnknown)
+          }
+          switch importSource {
+          case .augmentedBooks(let books):
+            await importBooks(books, importRequest: importRequest)
+          case .database(let url):
+            guard try await importDatabase(at: url) else {
+              return
+            }
+          }
         }
         dismiss(animated: true)
       } catch {
-        Logger.shared.error("Error importing \(url): \(error)")
-        let alertViewController = UIAlertController(title: "Error", message: "Unexpected error importing books from \(importRequest.item.lastPathComponent)", preferredStyle: .alert)
-        let okButton = UIAlertAction(title: "OK", style: .default) { [weak self = self] _ in
-          self?.dismiss(animated: true)
-        }
-        alertViewController.addAction(okButton)
-        present(alertViewController, animated: true)
+        Logger.shared.error("Import error: \(error)")
+        await showMessage(title: "Import Failed", message: error.localizedDescription)
       }
     }
   }
 
-  private func importBooks(_ bookInfo: [AugmentedBook], importRequest: BookImportRequest<some Any>) {
+  private func importBooks(_ bookInfo: [AugmentedBook], importRequest: BookImportRequest<some Any>) async {
     delegate?.bookImporter(self, didStartImporting: bookInfo.count)
-    Task {
-      await bookImporter.importBooks(request: importRequest.replacingItem(bookInfo)) { [self] processed, total in
-        if processed == total || processed % 5 == 0 {
-          Logger.shared.info("Processed \(processed) of \(total) books")
-        }
-        delegate?.bookImporter(self, didProcess: processed, of: total)
+    await bookImporter.importBooks(request: importRequest.replacingItem(bookInfo)) { [self] processed, total in
+      if processed == total || processed % 5 == 0 {
+        Logger.shared.info("Processed \(processed) of \(total) books")
       }
-      Logger.shared.info("Done with import")
-      delegate?.bookImporterDidFinishImporting(self)
+      delegate?.bookImporter(self, didProcess: processed, of: total)
+    }
+    Logger.shared.info("Done with import")
+    delegate?.bookImporterDidFinishImporting(self)
+  }
+
+  private func importDatabase(at url: URL) async throws -> Bool {
+    let preparation = try nativeLibraryCoordinator.prepareImport(from: url)
+    let summary = preparation.sourceSummary
+    let noteDescription = summary.noteCount == 1 ? "1 note" : "\(summary.noteCount) notes"
+    let confirmed = await askForConfirmation(
+      title: "Import \(preparation.sourceDisplayName)?",
+      message: "Merge \(noteDescription) (\(summary.trashedNoteCount) in Trash) into \(preparation.destinationDisplayName)? Existing records may be updated or deleted. The source file will not be changed.",
+      confirmTitle: "Import"
+    )
+    guard confirmed else {
+      nativeLibraryCoordinator.cancel(preparation)
+      return false
+    }
+
+    delegate?.bookImporter(self, didStartImporting: 1)
+    let result: NativeLibraryImportResult
+    do {
+      result = try await nativeLibraryCoordinator.commit(preparation)
+    } catch is NativeLibraryImportNotSavedError {
+      let shouldRetry = await askForConfirmation(
+        title: "Import Not Yet Saved",
+        message: "The merge is in memory and its recovery files were retained. Retry saving without importing again?",
+        confirmTitle: "Retry Save"
+      )
+      guard shouldRetry else { return false }
+      result = try await nativeLibraryCoordinator.retryPendingSave()
+    }
+    delegate?.bookImporter(self, didProcess: 1, of: 1)
+    delegate?.bookImporterDidFinishImporting(self)
+
+    let report = result.report
+    let message = if report.hasChanges {
+      "Added \(report.addedNoteCount), changed \(report.changedNoteCount), and removed \(report.removedNoteCount) notes. \(report.changedRecordCount) stored records changed."
+    } else {
+      "No changes were needed. This library was already up to date."
+    }
+    await showMessage(title: "Import Complete", message: message)
+    return true
+  }
+
+  private func askForConfirmation(title: String, message: String, confirmTitle: String) async -> Bool {
+    await withCheckedContinuation { continuation in
+      let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+      alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in
+        continuation.resume(returning: false)
+      })
+      alert.addAction(UIAlertAction(title: confirmTitle, style: .default) { _ in
+        continuation.resume(returning: true)
+      })
+      present(alert, animated: true)
     }
   }
 
-  private func importDatabase(at url: URL) async throws {
-    guard url != bookImporter.database.fileURL else {
-      throw CocoaError(.fileWriteFileExists)
+  private func showMessage(title: String, message: String) async {
+    await withCheckedContinuation { continuation in
+      let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+      alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in
+        continuation.resume()
+      })
+      present(alert, animated: true)
     }
-    let sourceDatabase = try NoteDatabase(fileURL: url, authorDescription: "Importer")
-    try bookImporter.database.merge(other: sourceDatabase)
   }
 }
 

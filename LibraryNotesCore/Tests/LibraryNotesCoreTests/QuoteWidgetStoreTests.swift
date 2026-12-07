@@ -43,8 +43,10 @@ final class QuoteWidgetStoreTests: XCTestCase {
         thumbnailImage: Data([0x04, 0x05, 0x06])
       ),
     ]
+    let source = makeSource()
+    try store.activate(source: source)
     try store.replaceQuotes(
-      sourceLibraryDisplayName: "Fixture Library",
+      source: source,
       cacheTimestamp: Date(timeIntervalSince1970: 1800000000),
       candidates: candidates
     )
@@ -55,7 +57,7 @@ final class QuoteWidgetStoreTests: XCTestCase {
     XCTAssertEqual(try store.readCandidates().count, candidates.count)
   }
 
-  func testStoreWritesPreferredLibraryBookmarkInAppGroupDefaults() throws {
+  func testStoreReadsLegacyPreferredLibraryBookmarkForDiscovery() throws {
     let suiteName = "QuoteWidgetStoreTests.\(UUID().uuidString)"
     let store = try QuoteWidgetStore(appGroupIdentifier: suiteName, containerURL: makeTemporaryDirectory())
     let libraryURL = FileManager.default.temporaryDirectory
@@ -64,15 +66,15 @@ final class QuoteWidgetStoreTests: XCTestCase {
     try Data().write(to: libraryURL)
     defer { try? FileManager.default.removeItem(at: libraryURL) }
 
-    try store.writePreferredLibraryBookmark(for: libraryURL, displayName: "Favorite Library")
+    let userDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    try userDefaults.set(libraryURL.bookmarkData(), forKey: QuoteWidgetStore.preferredLibraryBookmarkDataKey)
 
     let bookmarkData = try store.preferredLibraryBookmarkData()
     var isStale = false
     let resolvedURL = try URL(resolvingBookmarkData: bookmarkData, bookmarkDataIsStale: &isStale)
     XCTAssertEqual(resolvedURL.standardizedFileURL, libraryURL.standardizedFileURL)
     XCTAssertFalse(isStale)
-    XCTAssertEqual(try store.preferredLibraryDisplayName(), "Favorite Library")
-    UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+    userDefaults.removePersistentDomain(forName: suiteName)
   }
 
   func testCandidateProjectionFromAttributedQuote() {
@@ -96,15 +98,39 @@ final class QuoteWidgetStoreTests: XCTestCase {
   func testPublisherProjectsQuotesFromNoteDatabase() async throws {
     let libraryURL = try makeTemporaryDirectory().appendingPathComponent("Fixture Library.libnotes")
     let database = try NoteDatabase(fileURL: libraryURL, authorDescription: "test")
-    _ = try database.createNote(Note(markdown: "# Fixture Book\n\n> A published quote. (12)"))
+    let noteID = try database.createNote(Note(markdown: "# Fixture Book\n\n> A published quote. (12)"))
     let store = try QuoteWidgetStore(containerURL: makeTemporaryDirectory())
 
-    let publication = try await QuoteWidgetPublisher(store: store).publish(from: database)
+    let source = makeSource()
+    try store.activate(source: source)
+    let publication = try await QuoteWidgetPublisher(store: store).publish(from: database, source: source)
 
     XCTAssertEqual(publication.sourceLibraryDisplayName, "Fixture Library")
     XCTAssertEqual(publication.quoteCount, 1)
     XCTAssertEqual(publication.coverCount, 0)
     XCTAssertEqual(try store.readCandidates(limit: 1).map(\.quoteText), ["> A published quote."])
+
+    try database.updateNote(noteIdentifier: noteID) { _ in
+      Note(markdown: "# Fixture Book\n\n> An edited quote. (24)")
+    }
+    let editedSource = makeSource(generation: UUID())
+    try store.activate(source: editedSource)
+    let editedPublication = try await QuoteWidgetPublisher(store: store).publish(
+      from: database,
+      source: editedSource
+    )
+    XCTAssertTrue(editedPublication.didChange)
+    XCTAssertEqual(try store.readCandidates().map(\.quoteText), ["> An edited quote."])
+
+    try database.deleteNote(noteIdentifier: noteID)
+    let deletedSource = makeSource(generation: UUID())
+    try store.activate(source: deletedSource)
+    let deletedPublication = try await QuoteWidgetPublisher(store: store).publish(
+      from: database,
+      source: deletedSource
+    )
+    XCTAssertTrue(deletedPublication.didChange)
+    XCTAssertEqual(try store.readSnapshot().state, .noQuotes)
   }
 
   func testMissingDatabaseThrows() throws {
@@ -127,7 +153,9 @@ final class QuoteWidgetStoreTests: XCTestCase {
         sourceTitle: "Book \(index)"
       )
     }
-    try store.replaceQuotes(sourceLibraryDisplayName: "Fixture Library", cacheTimestamp: .now, candidates: candidates)
+    let source = makeSource()
+    try store.activate(source: source)
+    try store.replaceQuotes(source: source, cacheTimestamp: .now, candidates: candidates)
     let calendar = Calendar(identifier: .gregorian)
     let date = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 7, day: 10, hour: 9)))
 
@@ -180,7 +208,9 @@ final class QuoteWidgetStoreTests: XCTestCase {
     let nextHour = try XCTUnwrap(calendar.date(byAdding: .hour, value: 1, to: firstHour))
 
     let store = try QuoteWidgetStore(containerURL: makeTemporaryDirectory())
-    try store.replaceQuotes(sourceLibraryDisplayName: "Fixture Library", cacheTimestamp: .now, candidates: candidates)
+    let source = makeSource()
+    try store.activate(source: source)
+    try store.replaceQuotes(source: source, cacheTimestamp: .now, candidates: candidates)
     XCTAssertEqual(try store.advanceManualSelection(
       widgetIdentifier: "hourly-widget-one",
       schedule: .hourly,
@@ -209,11 +239,138 @@ final class QuoteWidgetStoreTests: XCTestCase {
     ), 0)
   }
 
+  func testAutomaticRefreshPreservesManualAdvanceForSameSourceAndInterval() throws {
+    let store = try QuoteWidgetStore(containerURL: makeTemporaryDirectory())
+    let firstSource = makeSource(generation: UUID())
+    let candidates = makeCandidates()
+    let calendar = Calendar(identifier: .gregorian)
+    let date = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 9, day: 22, hour: 9)))
+    try store.activate(source: firstSource)
+    try store.replaceQuotes(source: firstSource, cacheTimestamp: date, candidates: candidates, calendar: calendar)
+    XCTAssertEqual(try store.advanceManualSelection(
+      widgetIdentifier: "widget",
+      schedule: .daily,
+      date: date,
+      calendar: calendar
+    ), 1)
+
+    let refreshedSource = makeSource(generation: UUID())
+    try store.activate(source: refreshedSource)
+    try store.replaceQuotes(
+      source: refreshedSource,
+      cacheTimestamp: date.addingTimeInterval(60),
+      candidates: Array(candidates.reversed()),
+      calendar: calendar
+    )
+
+    XCTAssertEqual(try store.manualAdvanceCount(
+      widgetIdentifier: "widget",
+      schedule: .daily,
+      date: date,
+      calendar: calendar
+    ), 1)
+  }
+
+  func testSourceReplacementClearsCandidatesAndManualAdvance() throws {
+    let store = try QuoteWidgetStore(containerURL: makeTemporaryDirectory())
+    let source = makeSource(identifier: "account-a")
+    let date = Date(timeIntervalSince1970: 1800000000)
+    try store.activate(source: source)
+    try store.replaceQuotes(source: source, cacheTimestamp: date, candidates: makeCandidates())
+    _ = try store.advanceManualSelection(widgetIdentifier: "widget", schedule: .daily, date: date)
+
+    let replacement = makeSource(identifier: "account-b")
+    XCTAssertTrue(try store.activate(source: replacement))
+
+    XCTAssertEqual(try store.readSnapshot().state, .libraryUnavailable)
+    XCTAssertTrue(try store.readCandidates().isEmpty)
+    XCTAssertEqual(
+      try store.manualAdvanceCount(widgetIdentifier: "widget", schedule: .daily, date: date),
+      0
+    )
+  }
+
+  func testOlderOverlappingPublicationCannotReplaceNewGeneration() throws {
+    let store = try QuoteWidgetStore(containerURL: makeTemporaryDirectory())
+    let staleSource = makeSource(generation: UUID())
+    let currentSource = makeSource(generation: UUID())
+    try store.activate(source: staleSource)
+    try store.activate(source: currentSource)
+    try store.replaceQuotes(source: currentSource, cacheTimestamp: .now, candidates: makeCandidates())
+
+    XCTAssertThrowsError(
+      try store.replaceQuotes(source: staleSource, cacheTimestamp: .now, candidates: [])
+    ) { error in
+      XCTAssertEqual(error as? QuoteWidgetStoreError, .stalePublicationGeneration)
+    }
+    XCTAssertEqual(try store.readCandidates(), makeCandidates())
+  }
+
+  func testUnchangedProjectionDoesNotRequestCacheChange() throws {
+    let store = try QuoteWidgetStore(containerURL: makeTemporaryDirectory())
+    let source = makeSource()
+    try store.activate(source: source)
+
+    XCTAssertTrue(try store.replaceQuotes(source: source, cacheTimestamp: .now, candidates: makeCandidates()))
+    XCTAssertFalse(try store.replaceQuotes(source: source, cacheTimestamp: .now, candidates: makeCandidates()))
+  }
+
+  func testCoverChangeUpdatesProjection() throws {
+    let store = try QuoteWidgetStore(containerURL: makeTemporaryDirectory())
+    let source = makeSource()
+    var candidates = makeCandidates()
+    candidates[0].thumbnailImage = Data([1, 2, 3])
+    try store.activate(source: source)
+    try store.replaceQuotes(source: source, cacheTimestamp: .now, candidates: candidates)
+
+    candidates[0].thumbnailImage = Data([4, 5, 6])
+    XCTAssertTrue(try store.replaceQuotes(source: source, cacheTimestamp: .now, candidates: candidates))
+    XCTAssertEqual(try store.readCandidates().first?.thumbnailImage, Data([4, 5, 6]))
+    XCTAssertFalse(try store.replaceQuotes(source: source, cacheTimestamp: .now, candidates: candidates))
+  }
+
+  func testEmptyAndUnavailableStatesArePersistedForWidgetMessaging() throws {
+    let store = try QuoteWidgetStore(containerURL: makeTemporaryDirectory())
+    let source = makeSource()
+    try store.activate(source: source)
+    try store.replaceQuotes(source: source, cacheTimestamp: .now, candidates: [])
+
+    XCTAssertEqual(try store.readSnapshot().state, .noQuotes)
+
+    try store.invalidate(state: .setupRequired)
+    let snapshot = try store.readSnapshot()
+    XCTAssertEqual(snapshot.state, .setupRequired)
+    XCTAssertTrue(snapshot.candidates.isEmpty)
+  }
+
   private func makeTemporaryDirectory() throws -> URL {
     let directory = FileManager.default.temporaryDirectory
       .appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     temporaryDirectories.append(directory)
     return directory
+  }
+
+  private func makeSource(
+    identifier: String = "fixture-library",
+    generation: UUID = UUID()
+  ) -> QuoteWidgetCacheSource {
+    QuoteWidgetCacheSource(
+      identifier: identifier,
+      generation: generation,
+      displayName: "Fixture Library"
+    )
+  }
+
+  private func makeCandidates() -> [QuoteWidgetCandidate] {
+    (1 ... 3).map { index in
+      QuoteWidgetCandidate(
+        noteId: "note-\(index)",
+        quoteKey: "quote-\(index)",
+        quoteText: "Quote \(index)",
+        attributionText: "Book \(index)",
+        sourceTitle: "Book \(index)"
+      )
+    }
   }
 }

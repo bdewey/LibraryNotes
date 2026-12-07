@@ -12,7 +12,6 @@ import SafariServices
 import SnapKit
 import UIKit
 import UniformTypeIdentifiers
-import WidgetKit
 import ZIPFoundation
 
 /// Implements a filterable list of documents in an interactive notebook.
@@ -36,6 +35,12 @@ final class DocumentListViewController: UIViewController {
 
   public let database: NoteDatabase
   private let coverImageCache: CoverImageCache
+  private lazy var nativeLibraryCoordinator = NativeLibraryTransferCoordinator(
+    database: database,
+    commitPendingEdits: { [database] in
+      try UIApplication.shared.commitPendingLibraryEdits(for: database)
+    }
+  )
 
   public var focusedStructure: NotebookStructureViewController.StructureIdentifier = .read {
     didSet {
@@ -116,8 +121,37 @@ final class DocumentListViewController: UIViewController {
     let view = UICollectionView(frame: .zero, collectionViewLayout: layout)
     view.backgroundColor = .grailBackground
     view.keyboardDismissMode = .onDrag
+    #if !targetEnvironment(macCatalyst)
+      if FileManager.default.isUbiquitousItem(at: database.fileURL) {
+        let refreshControl = UIRefreshControl()
+        refreshControl.addTarget(self, action: #selector(handleRefreshControl), for: .valueChanged)
+        view.alwaysBounceVertical = true
+        view.refreshControl = refreshControl
+      }
+    #endif
     return view
   }()
+
+  @objc private func handleRefreshControl(_ sender: UIRefreshControl) {
+    defer { sender.endRefreshing() }
+    checkForICloudChanges()
+  }
+
+  func checkForICloudChanges() {
+    do {
+      try database.refresh()
+    } catch {
+      Logger.shared.error("Could not request iCloud library changes: \(error)")
+      let alert = UIAlertController(
+        title: "Could Not Check for iCloud Changes",
+        message: error.localizedDescription,
+        preferredStyle: .alert
+      )
+      alert.addAction(UIAlertAction(title: "OK", style: .default))
+      let presenter: UIViewController = notebookViewController ?? self
+      presenter.present(alert, animated: true)
+    }
+  }
 
   func showPage(with noteIdentifier: Note.Identifier, shiftFocus: Bool) {
     do {
@@ -283,6 +317,36 @@ final class DocumentListViewController: UIViewController {
     }
   }
 
+  /// The trailing action item is retained while its menu contents change. Replacing an item that
+  /// UIKit is in the process of presenting can interrupt its menu transition.
+  private lazy var actionsBarButtonItem: UIBarButtonItem = {
+    let item = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: nil)
+    item.accessibilityIdentifier = "document-list-actions"
+    return item
+  }()
+
+  private struct ActionsMenuState: Equatable {
+    let reviewCount: Int
+    let canSendMail: Bool
+    let isUITesting: Bool
+  }
+
+  private var actionsMenuState: ActionsMenuState?
+
+  private func updateActionsMenuIfNeeded() {
+    let newState = ActionsMenuState(
+      reviewCount: studySession?.count ?? 0,
+      canSendMail: MFMailComposeViewController.canSendMail(),
+      isUITesting: AppDelegate.isUITesting
+    )
+    guard newState != actionsMenuState else { return }
+    actionsMenuState = newState
+    actionsBarButtonItem.menu = UIMenu(children: [
+      actionsMenu,
+      Self.sortMenu,
+    ])
+  }
+
   /// A `UIBarButtonItem` to display at the bottom of the list view.
   ///
   /// If `progressView` is non-nil (indicating a long-running task is happening), this will be a `UIBarButtonItem` wrapping the progress view.
@@ -320,11 +384,6 @@ final class DocumentListViewController: UIViewController {
     }
     self.toolbarItems = toolbarItems
 
-    let navButton = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: UIMenu(children: [
-      actionsMenu,
-      Self.sortMenu,
-    ]))
-    navButton.accessibilityIdentifier = "document-list-actions"
     #if targetEnvironment(macCatalyst)
       if #available(macCatalyst 16.0, *) {
         navigationItem.style = .editor
@@ -335,8 +394,10 @@ final class DocumentListViewController: UIViewController {
         ]
       }
     #else
-      // Fallback on earlier versions
-      navigationItem.rightBarButtonItem = navButton
+      updateActionsMenuIfNeeded()
+      if navigationItem.rightBarButtonItem !== actionsBarButtonItem {
+        navigationItem.rightBarButtonItem = actionsBarButtonItem
+      }
     #endif
   }
 
@@ -401,6 +462,19 @@ final class DocumentListViewController: UIViewController {
         present(exportPicker, animated: true)
       } catch {
         Logger.shared.error("Error exporting to zip: \(error)")
+      }
+    }
+  }
+
+  @objc func exportLibrary() {
+    Task {
+      do {
+        let url = try await nativeLibraryCoordinator.exportLibrary()
+        let exportPicker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+        present(exportPicker, animated: true)
+      } catch {
+        Logger.shared.error("Error exporting native library: \(error)")
+        showAlert(title: "Export Failed", message: error.localizedDescription)
       }
     }
   }
@@ -502,7 +576,7 @@ final class DocumentListViewController: UIViewController {
   @objc func performReview() {
     guard let studySession, !studySession.isEmpty else { return }
     #if targetEnvironment(macCatalyst)
-      UIApplication.shared.activateStudySessionScene(databaseURL: database.fileURL, studyTarget: .focusStructure(focusedStructure))
+      UIApplication.shared.activateStudySessionScene(studyTarget: .focusStructure(focusedStructure))
     #else
       presentStudySessionViewController(for: studySession)
     #endif
@@ -515,10 +589,9 @@ extension DocumentListViewController {
   /// A menu that shows all of the available actions.
   private var actionsMenu: UIMenu {
     UIMenu(title: "", options: .displayInline, children: [
-      openCommand,
       reviewAction,
       quotesAction,
-      makePreferredLibraryAction,
+      openSettingsAction,
       exportMenu,
       importLibraryThingAction,
       sendFeedbackAction,
@@ -527,8 +600,15 @@ extension DocumentListViewController {
     ].compactMap { $0 })
   }
 
-  private var openCommand: UICommand {
-    UICommand(title: "Open", image: UIImage(systemName: "doc"), action: #selector(AppCommands.openNewFile))
+  private var openSettingsAction: UIAction? {
+    #if targetEnvironment(macCatalyst)
+      nil
+    #else
+      UIAction(title: "Settings", image: UIImage(systemName: "gearshape")) { _ in
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
+      }
+    #endif
   }
 
   /// A `UIAction` for importing books from LibraryThing or Goodreads
@@ -545,7 +625,10 @@ extension DocumentListViewController {
 
   @objc func importBooks() {
     Logger.shared.info("Importing from LibraryThing")
-    let bookImporterViewController = BookImporterViewController(database: database)
+    let bookImporterViewController = BookImporterViewController(
+      database: database,
+      nativeLibraryCoordinator: nativeLibraryCoordinator
+    )
     bookImporterViewController.delegate = self
     present(bookImporterViewController, animated: true)
   }
@@ -557,43 +640,9 @@ extension DocumentListViewController {
     }
   }
 
-  private var makePreferredLibraryAction: UIAction {
-    UIAction(title: "Make Preferred Library", image: UIImage(systemName: "star")) { [weak self] _ in
-      self?.makePreferredLibrary()
-    }
-  }
-
-  private func makePreferredLibrary() {
-    Task {
-      do {
-        let stats = try await publishPreferredLibraryForQuoteWidget()
-        let title = database.fileURL.deletingPathExtension().lastPathComponent
-        showAlert(
-          title: "Preferred Library Set",
-          message: "\(title) will be used for Quote of the Day. Cached \(stats.quoteCount) quotes and \(stats.coverCount) covers."
-        )
-      } catch {
-        Logger.shared.error("Error setting preferred library: \(error)")
-        showAlert(message: "Could not make this the preferred library: \(error.localizedDescription)")
-      }
-    }
-  }
-
-  private func publishPreferredLibraryForQuoteWidget() async throws -> QuoteWidgetPublication {
-    let store = QuoteWidgetStore()
-    let publication = try await QuoteWidgetPublisher(store: store).publish(from: database)
-    let databaseByteCount = try publication.databaseURL.map { try Data(contentsOf: $0).count } ?? 0
-    try store.writePreferredLibraryBookmark(for: database.fileURL, displayName: publication.sourceLibraryDisplayName)
-    WidgetCenter.shared.reloadTimelines(ofKind: "QuoteOfTheDayWidget")
-    Logger.shared.info(
-      "Published Quote of the Day database for \(publication.sourceLibraryDisplayName, privacy: .public): quotes=\(publication.quoteCount), covers=\(publication.coverCount), firstCoverBytes=\(publication.firstCoverByteCount), databaseBytes=\(databaseByteCount), databaseURL=\(publication.databaseURL?.path ?? "nil", privacy: .public)"
-    )
-    return publication
-  }
-
   @objc func showRandomQuotes() {
     #if targetEnvironment(macCatalyst)
-      UIApplication.shared.activateRandomQuotesScene(databaseURL: database.fileURL, quoteIdentifiers: quoteIdentifiers)
+      UIApplication.shared.activateRandomQuotesScene(quoteIdentifiers: quoteIdentifiers)
     #else
       showQuotes(quotes: quoteIdentifiers, shiftFocus: true)
     #endif
@@ -612,13 +661,16 @@ extension DocumentListViewController {
   }
 
   private var exportMenu: UIMenu {
+    let libraryAction = UIAction(title: "Library…", image: UIImage(systemName: "books.vertical")) { [weak self] _ in
+      self?.exportLibrary()
+    }
     let zipAction = UIAction(title: "Zip") { [weak self] _ in
       self?.shareExportedZip()
     }
     let csvAction = UIAction(title: "CSV") { [weak self] _ in
       self?.exportAndShare()
     }
-    return UIMenu(title: "Export", image: UIImage(systemName: "arrow.up.forward.app"), children: [csvAction, zipAction])
+    return UIMenu(title: "Export", image: UIImage(systemName: "arrow.up.forward.app"), children: [libraryAction, csvAction, zipAction])
   }
 
   private var sendFeedbackAction: UIAction? {
@@ -867,6 +919,7 @@ extension DocumentListViewController: BookImporterViewControllerDelegate {
   }
 
   func bookImporterDidFinishImporting(_ bookImporter: BookImporterViewController) {
+    (UIApplication.shared.delegate as? AppDelegate)?.libraryController.refreshWidgetProjection()
     progressView?.progress = 1
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
       self.progressView = nil

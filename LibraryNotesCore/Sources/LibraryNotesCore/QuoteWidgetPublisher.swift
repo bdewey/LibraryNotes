@@ -4,7 +4,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 /// Publishes the quote projection that the widget reads from the app-group database.
-public struct QuoteWidgetPublisher {
+public struct QuoteWidgetPublisher: Sendable {
   private let store: QuoteWidgetStore
 
   public init(store: QuoteWidgetStore = QuoteWidgetStore()) {
@@ -15,25 +15,32 @@ public struct QuoteWidgetPublisher {
   ///
   /// The source database remains authoritative. Covers are downsampled before
   /// publication so a widget only reads small, display-ready image blobs.
-  public func publish(from database: NoteDatabase) async throws -> QuoteWidgetPublication {
+  public func publish(
+    from database: NoteDatabase,
+    source: QuoteWidgetCacheSource
+  ) async throws -> QuoteWidgetPublication {
     let quoteIdentifiers = try await allQuoteIdentifiers(in: database)
-    let candidates = try database.attributedQuotes(for: quoteIdentifiers).map { quote in
-      var candidate = QuoteWidgetCandidate(quote)
-      candidate.thumbnailImage = quote.thumbnailImage?.widgetThumbnailData(maxPixelSize: 160)
-      return candidate
-    }
-    let sourceLibraryDisplayName = database.fileURL.deletingPathExtension().lastPathComponent
-    try store.replaceQuotes(
-      sourceLibraryDisplayName: sourceLibraryDisplayName,
+    let candidates = try database.attributedQuotes(for: quoteIdentifiers)
+      .map { quote in
+        var candidate = QuoteWidgetCandidate(quote)
+        candidate.thumbnailImage = quote.thumbnailImage?.widgetThumbnailData(maxPixelSize: 160)
+        return candidate
+      }
+      .sorted { lhs, rhs in
+        (lhs.noteId, lhs.quoteKey) < (rhs.noteId, rhs.quoteKey)
+      }
+    let didChange = try store.replaceQuotes(
+      source: source,
       cacheTimestamp: .now,
       candidates: candidates
     )
     return QuoteWidgetPublication(
-      sourceLibraryDisplayName: sourceLibraryDisplayName,
+      sourceLibraryDisplayName: source.displayName,
       quoteCount: candidates.count,
       coverCount: candidates.count { $0.thumbnailImage != nil },
       firstCoverByteCount: candidates.first(where: { $0.thumbnailImage != nil })?.thumbnailImage?.count ?? 0,
-      databaseURL: store.databaseURL
+      databaseURL: store.databaseURL,
+      didChange: didChange
     )
   }
 
@@ -51,6 +58,7 @@ public struct QuoteWidgetPublication: Sendable {
   public let coverCount: Int
   public let firstCoverByteCount: Int
   public let databaseURL: URL?
+  public let didChange: Bool
 }
 
 private extension Data {
